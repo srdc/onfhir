@@ -2,12 +2,13 @@ package io.onfhir.path
 
 import java.time.{Duration, LocalDate, LocalDateTime, LocalTime, Period, Year, YearMonth, ZoneId, ZonedDateTime}
 import java.time.temporal.{ChronoField, ChronoUnit, Temporal, TemporalAmount}
-
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.path.FhirPathValueTransformer.transform
+import io.onfhir.path.util.FhirPathUtil
 import io.onfhir.util.DateTimeUtil
 import org.json4s.JsonAST.{JBool, JDecimal, JLong, JObject, JString, JValue}
 
+import java.time.format.DateTimeFormatter
 import scala.math.BigDecimal.RoundingMode
 import scala.math.BigDecimal.RoundingMode.RoundingMode
 import scala.math.{BigDecimal, Ordered, min}
@@ -92,7 +93,7 @@ case class FhirPathNumber(v:BigDecimal) extends FhirPathResult with Ordered[Fhir
       case _ => false
     }
 
-  def isInteger():Boolean = v - v.toInt == 0
+  def isInteger():Boolean = v - v.toLong == 0
 
   def toJson:JValue = if(isInteger()) JLong(v.toLong) else JDecimal(v)
 }
@@ -188,14 +189,14 @@ case class FhirPathDateTime(dt:Temporal) extends FhirPathResult with Ordered[Fhi
   private def addOrRemove(amountToAdd:Long, unit:String):Temporal = {
     try {
       val duration = unit match {
-        case "'a'" => Period.ofYears(amountToAdd.toInt)
-        case "'mo'" => Period.ofMonths(amountToAdd.toInt)
-        case "'wk'" => Period.ofWeeks(amountToAdd.toInt)
-        case "'d'" => Period.ofDays(amountToAdd.toInt)
-        case "'h'" => Duration.of(amountToAdd, ChronoUnit.HOURS)
-        case "'min'" => Duration.of(amountToAdd, ChronoUnit.MINUTES)
-        case "'s'" => Duration.of(amountToAdd, ChronoUnit.SECONDS)
-        case "'ms'" => Duration.of(amountToAdd, ChronoUnit.MILLIS)
+        case "'a'" | "a" => Period.ofYears(amountToAdd.toInt)
+        case "'mo'" | "mo" => Period.ofMonths(amountToAdd.toInt)
+        case "'wk'" | "wk" => Period.ofWeeks(amountToAdd.toInt)
+        case "'d'" | "d" => Period.ofDays(amountToAdd.toInt)
+        case "'h'" | "h" => Duration.of(amountToAdd, ChronoUnit.HOURS)
+        case "'min'" | "min" => Duration.of(amountToAdd, ChronoUnit.MINUTES)
+        case "'s'" | "s" => Duration.of(amountToAdd, ChronoUnit.SECONDS)
+        case "'ms'" | "ms" => Duration.of(amountToAdd, ChronoUnit.MILLIS)
       }
 
       dt match {
@@ -226,7 +227,7 @@ case class FhirPathDateTime(dt:Temporal) extends FhirPathResult with Ordered[Fhi
     case ym:YearMonth => JString(ym.toString)
     case ld:LocalDate => JString(ld.toString)
     case ldt:LocalDateTime => JString(ldt.toString)
-    case zdt:ZonedDateTime => JString(DateTimeUtil.serializeInstant(zdt.toInstant))
+    case zdt:ZonedDateTime => JString(FhirPathLiteralEvaluator.fhirPathDateTimeFormatter.format(zdt))
   }
 }
 
@@ -242,10 +243,10 @@ case class FhirPathTime(lt:LocalTime, zone:Option[ZoneId] = None) extends FhirPa
   private def addOrRemove(amountToAdd:Long, unit:String):LocalTime = {
     try {
       unit match {
-        case "'h'" => lt.plus(amountToAdd, ChronoUnit.HOURS)
-        case "'min'" => lt.plus(amountToAdd, ChronoUnit.MINUTES)
-        case "'s'" => lt.plus(amountToAdd, ChronoUnit.SECONDS)
-        case "'ms'" => lt.plus(amountToAdd, ChronoUnit.MILLIS)
+        case "'h'" | "h" => lt.plus(amountToAdd, ChronoUnit.HOURS)
+        case "'min'" | "min" => lt.plus(amountToAdd, ChronoUnit.MINUTES)
+        case "'s'" | "s" => lt.plus(amountToAdd, ChronoUnit.SECONDS)
+        case "'ms'" | "ms" => lt.plus(amountToAdd, ChronoUnit.MILLIS)
       }
     } catch {
       case e:Exception => throw new FhirPathException(s"Invalid datetime arithmetic on $lt with zone $zone for quantity $amountToAdd and unit $unit !")

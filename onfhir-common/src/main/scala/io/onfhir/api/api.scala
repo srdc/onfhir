@@ -2,7 +2,6 @@ package io.onfhir
 
 import akka.http.scaladsl.model.{ContentType, HttpCharsets, MediaType}
 import io.onfhir.api.util.FHIRUtil
-import io.onfhir.config.OnfhirConfig
 import org.json4s.JsonAST.JObject
 
 import scala.collection.immutable._
@@ -18,6 +17,12 @@ package object api {
   type Resource = JObject
 
   val ONFHIR_CODE_SYSTEM = "http://onfhir.io"
+
+  /**
+   * Regular expression for resource type and resource id
+   */
+  val RESOURCE_TYPE_REGEX = """[A-Z][A-Za-z]*""".r
+  val RESOURCE_ID_REGEX =  """\A[A-Za-z0-9\-\.]{1,64}$""".r
 
   /**
     * Default FHIR Version
@@ -54,15 +59,18 @@ package object api {
     * Default paths for the infrastructure resources to configure the platform
     */
   object DEFAULT_RESOURCE_PATHS {
-    def BASE_DEFINITONS:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"definitions${FOUNDATION_RESOURCES_FILE_SUFFIX}.zip")
+    def BASE_DEFINITONS_R4:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"definitions-r4${FOUNDATION_RESOURCES_FILE_SUFFIX}.zip")
+    def BASE_DEFINITONS_R5:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"definitions-r5${FOUNDATION_RESOURCES_FILE_SUFFIX}.zip")
     def PROFILES_FOLDER:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, "profiles.zip")
-    def CONFORMANCE_PATH:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"conformance-statement$FOUNDATION_RESOURCES_FILE_SUFFIX")
+    def CONFORMANCE_PATH_R4:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"conformance-statement-r4$FOUNDATION_RESOURCES_FILE_SUFFIX")
+    def CONFORMANCE_PATH_R5:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, s"conformance-statement-r5$FOUNDATION_RESOURCES_FILE_SUFFIX")
     def SEARCH_PARAMETER:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER,  "search-parameters.zip")
     def COMPARTMENTS_PATH:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER , "compartments.zip")
     def VALUESETS_PATH:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, "value-sets.zip")
     def CODESYSTEMS_PATH:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER, "code-systems.zip")
     def OPDEFS_PATH:String =  FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER,"operation-definitions.zip")
-    def INDEX_CONF_PATH:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER,"db-index-conf.json")
+    def INDEX_CONF_PATH_R4:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER,"db-index-conf-r4.json")
+    def INDEX_CONF_PATH_R5:String = FHIRUtil.mergeFilePath(DEFAULT_ROOT_FOLDER,"db-index-conf-r5.json")
   }
 
   /**
@@ -213,7 +221,7 @@ package object api {
   /**
     * Extra fields used in onFhir within the documents for management of documents
     */
-  val ONFHIR_EXTRA_FIELDS = Set(FHIR_COMMON_FIELDS.MONGO_ID, /*FHIR_EXTRA_FIELDS.CURRENT,*/ FHIR_EXTRA_FIELDS.METHOD, FHIR_EXTRA_FIELDS.STATUS_CODE)
+  val ONFHIR_EXTRA_FIELDS = Set(FHIR_COMMON_FIELDS.MONGO_ID, FHIR_EXTRA_FIELDS.METHOD, FHIR_EXTRA_FIELDS.STATUS_CODE)
 
   /**
     * Mandatory fields for all resources to exist inside a returned result
@@ -328,6 +336,21 @@ package object api {
     val MONEY = "Money"
     val SIMPLE_QUANTITY = "SimpleQuantity"
     val MONEY_QUANTITY = "MoneyQuantity"
+    val CODEABLE_REFERENCE = "CodeableReference"
+  }
+
+  /**
+   * Names of FHIR Infrastructure resources in the version of the FHIR standard
+   */
+  object FHIR_FOUNDATION_RESOURCES {
+    final val FHIR_CONFORMANCE: String = "CapabilityStatement"
+    final val FHIR_STRUCTURE_DEFINITION: String = "StructureDefinition"
+    final val FHIR_SEARCH_PARAMETER: String = "SearchParameter"
+    final val FHIR_COMPARTMENT_DEFINITION: String = "CompartmentDefinition"
+    final val FHIR_VALUE_SET: String = "ValueSet"
+    final val FHIR_CODE_SYSTEM: String = "CodeSystem"
+    final val FHIR_AUDIT_EVENT: String = "AuditEvent"
+    final val FHIR_OPERATION_DEFINITION: String = "OperationDefinition"
   }
 
   /**
@@ -338,7 +361,6 @@ package object api {
     val SUMMARY = "_summary"
     val COUNT = "_count"
     val TOTAL = "_total"
-    val PAGE = "_page"
     val SORT = "_sort"
     val INCLUDE = "_include"
     val REVINCLUDE = "_revinclude"
@@ -347,6 +369,10 @@ package object api {
     //Only for history
     val SINCE = "_since"
     val AT = "_at"
+    //Pagination parameters
+    val PAGE = "_page"
+    val SEARCH_AFTER = "_searchafter"
+    val SEARCH_BEFORE= "_searchbefore"
   }
 
   /**
@@ -380,6 +406,7 @@ package object api {
     val ABOVE = ":above"
     val BELOW = ":below"
     val TEXT = ":text"
+    val CODE_TEXT = ":code-text"
     val NOT = ":not"
     val TYPE = ":type"
     val IDENTIFIER = ":identifier"
@@ -598,6 +625,10 @@ package object api {
     val TRANSACTION = "transaction"
     val BATCH = "batch"
     val UNKNOWN = "unknown"
+    // Getting FHIR Search page via the given next or previous link in search-set bundle
+    val GET_SEARCH_PAGE = "get-search-pages"
+    //OnFhir specific interactions
+    val BULK_UPSERT = "bulk-upsert"
   }
 
   /**
@@ -675,6 +706,8 @@ package object api {
       "http://hl7.org/fhir/OperationDefinition/ValueSet-expand" -> "io.onfhir.operation.ExpandOperationHandler",
       "http://hl7.org/fhir/OperationDefinition/Composition-document" -> "io.onfhir.operation.DocumentOperationHandler",
       "http://hl7.org/fhir/OperationDefinition/Observation-lastn" -> "io.onfhir.operation.LastNObservationOperationHandler",
+      "http://onfhir.io/fhir/OperationDefinition/import" -> "io.onfhir.operation.BulkOperationHandler",
+      "http://hl7.org/fhir/OperationDefinition/Patient-everything" -> "io.onfhir.operation.PatientEverythingOperationHandler",
       "http://hl7.org/fhir/uv/smart-health-cards-and-links/OperationDefinition/patient-i-health-cards-issue" -> "io.onfhir.operation.HealthCardIssueOperationHandler"
     )
 
@@ -685,6 +718,7 @@ package object api {
     *  ?
     */
   final val AUTHZ_METHOD_FHIR_ON_SMART = "smart-on-fhir"
+  final val AUTHZ_METHOD_BASIC = "basic"
   final val AUTHZ_METHOD_NONE = "none"
 
   /**
@@ -704,5 +738,10 @@ package object api {
   final val AUTHZ_DISCOVERY_OAUTH = "oauth2"
   final val AUTHZ_DISCOVERY_OPENID_CONNECT = "oidc"
 
+  final val COMMON_SYNTACTICALLY_HIERARCHICAL_CODE_SYSTEMS = Set(
+    "http://hl7.org/fhir/sid/icd-10",
+    "http://hl7.org/fhir/sid/icd-9-cm",
+    "http://www.whocc.no/atc"
+  )
 }
 

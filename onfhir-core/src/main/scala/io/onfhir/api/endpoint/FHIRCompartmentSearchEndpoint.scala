@@ -2,12 +2,13 @@ package io.onfhir.api.endpoint
 
 import akka.http.scaladsl.server.Directives
 import akka.http.scaladsl.server.Directives._
-import io.onfhir.api.FHIR_HTTP_OPTIONS
+import io.onfhir.api.{FHIR_HTTP_OPTIONS, RESOURCE_ID_REGEX, RESOURCE_TYPE_REGEX}
 import io.onfhir.api.model.FHIRRequest
 import io.onfhir.api.model.FHIRMarshallers._
 import io.onfhir.api.parsers.FHIRSearchParameterValueParser
 import io.onfhir.api.service.FHIRSearchService
 import io.onfhir.authz.{AuthContext, AuthzContext, AuthzManager}
+import io.onfhir.config.FhirConfigurationManager.authzManager
 import io.onfhir.config.OnfhirConfig
 
 /**
@@ -28,7 +29,7 @@ trait FHIRCompartmentSearchEndpoint {
   def compartmentSearchRoute(fhirRequest: FHIRRequest, authContext:(AuthContext, Option[AuthzContext])) =
     (get | head) {
       //GET [base][/CompartmentType]/[CompartmentId]/[ResourceType]{?[parameters]{&_format=[mime-type]}} =>
-      pathPrefix(Segment / Segment / """^([A-Za-z0-9\-\.]+|\*)$""".r) { (compartmentName, compartmentId, _type) =>
+      pathPrefix(RESOURCE_TYPE_REGEX / RESOURCE_ID_REGEX / RESOURCE_TYPE_REGEX) { (compartmentName, compartmentId, _type) =>
         pathEndOrSingleSlash {
           optionalHeaderValueByName(FHIR_HTTP_OPTIONS.PREFER) { prefer =>
             //Create the FHIR request object
@@ -38,7 +39,7 @@ trait FHIRCompartmentSearchEndpoint {
               //Set the Query params
               fhirRequest.queryParams = searchParameters
               //Check authorization
-              AuthzManager.authorize(authContext._2, fhirRequest) {
+              authzManager.authorize(authContext._2, fhirRequest) {
                 complete {
                   new FHIRSearchService().executeInteraction(fhirRequest)
                 }
@@ -49,7 +50,7 @@ trait FHIRCompartmentSearchEndpoint {
       }
     } ~ post {
       //POST [base]/[CompartmentType]/[CompartmentId]/[ResourceType]/_search{?[parameters]{&_format=[mime-type]}} => power2dm.compartment Search(link problem with type)
-      pathPrefix(OnfhirConfig.baseUri / Segment / Segment / Segment / FHIR_HTTP_OPTIONS.SEARCH) { (compartmentName, compartmentId, _type) =>
+      pathPrefix(OnfhirConfig.baseUri / RESOURCE_TYPE_REGEX / RESOURCE_ID_REGEX / RESOURCE_TYPE_REGEX / FHIR_HTTP_OPTIONS.SEARCH) { (compartmentName, compartmentId, _type) =>
         pathEndOrSingleSlash {
           optionalHeaderValueByName(FHIR_HTTP_OPTIONS.PREFER) { prefer =>
             //Create the FHIR request object
@@ -58,7 +59,7 @@ trait FHIRCompartmentSearchEndpoint {
               //Set the Query params
               fhirRequest.queryParams = searchParameters
               //Check authorization
-              AuthzManager.authorize(authContext._2, fhirRequest) {
+              authzManager.authorize(authContext._2, fhirRequest) {
                 complete {
                   new FHIRSearchService().executeInteraction(fhirRequest)
                 }

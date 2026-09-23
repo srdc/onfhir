@@ -160,6 +160,36 @@ object FHIRApiValidator {
   }
 
   /**
+   * Checks if the following constraint is satisfied; A resource can only appear in a batch/transaction once (by identity) within the update/patch/delete requests."
+   *
+   * @param batchOrTransactionRequest Batch or transaction request
+   */
+  def validateResourceIdentityOverlapping(batchOrTransactionRequest: FHIRRequest) = {
+    //Validate if resource is referred only once within transaction/batch for update/delete/patch
+    val indexedRequests = batchOrTransactionRequest.childRequests.zipWithIndex
+
+    val resourcesToBeChanged = indexedRequests.collect {
+      case (rq, index) if rq.resourceId.isDefined && Seq(FHIR_INTERACTIONS.UPDATE, FHIR_INTERACTIONS.DELETE, FHIR_INTERACTIONS.PATCH).contains(rq.interaction) =>
+        (s"${rq.resourceType.get}/${rq.resourceId.get}", index)
+    }
+
+    val resourcesReferredMultipleTimes = resourcesToBeChanged.groupBy(_._1).filter(_._2.length > 1)
+
+    if (resourcesReferredMultipleTimes.nonEmpty) {
+      val outcomeIssues = resourcesReferredMultipleTimes.values.flatten.map { case (rq, index) => OutcomeIssue(
+        FHIRResponse.SEVERITY_CODES.ERROR,
+        FHIRResponse.OUTCOME_CODES.INVALID,
+        None,
+        Some(s"Resource identity overlapping! Resources ${rq} are referred multiple times within update/patch/delete requests. Batch/transaction cannot be performed."),
+        Seq(s"Bundle.entry[$index]")
+      )
+      }.toSeq
+
+      throw new BadRequestException(outcomeIssues)
+    }
+  }
+
+  /**
     * Checks the existence and matching of the "resourceType" field of the resource against the resource
     * type in the request URL
     *
@@ -168,14 +198,15 @@ object FHIRApiValidator {
     */
   def validateResourceType(resource:Resource, _rtype:String):Seq[OutcomeIssue] = {
     validateResourceTypeMatching(resource, _rtype)
-
+    /** This is not needed
     //Base profile for resource
-    val profile = fhirConfig.resourceConfigurations.get(_rtype).flatMap(_.profile)
-    //All supported profiles for resource
-    val supportedProfiles = fhirConfig.supportedProfiles.getOrElse(_rtype, Set.empty)
+    val profile = fhirConfig.resourceConfigurations.get(_rtype).flatMap(_.profile.map(FHIRUtil.parseCanonicalValue))
+    //All supported profiles for resource type
+    val supportedProfiles = fhirConfig.supportedProfiles.getOrElse(_rtype, Map.empty)
+
     //If a base profile is defined for resource, then we expect resource contains some profile in meta (base profile or sub profiles)
-    if(profile.isDefined && !profile.get.startsWith(FHIR_ROOT_URL_FOR_DEFINITIONS)){
-      val resourceProfiles = FHIRUtil.extractProfilesFromBson(resource)
+    if(profile.exists(_._1.startsWith(FHIR_ROOT_URL_FOR_DEFINITIONS))){
+      val resourceProfiles = FHIRUtil.extractProfilesFromBson(resource).map(FHIRUtil.parseCanonicalValue)
       if(resourceProfiles.intersect(supportedProfiles ++ Set(profile.get)).isEmpty)
         throw new BadRequestException(Seq(
           OutcomeIssue(
@@ -190,7 +221,7 @@ object FHIRApiValidator {
             Seq(".meta.profile")
           )
         ))
-    }
+    }*/
     Nil
   }
 
@@ -228,28 +259,6 @@ object FHIRApiValidator {
           Nil
         )
       ))
-  }
-
-  /**
-   * Checks if the following constraint is satisfied; A resource can only appear in a batch/transaction once (by identity) within the update/patch/delete requests."
-   * @param batchOrTransactionRequest Batch or transaction request
-   */
-  def validateResourceIdentityOverlapping(batchOrTransactionRequest:FHIRRequest) = {
-    //Validate if resource is referred only once within transaction/batch for update/delete/patch
-    val resourcesToBeChanged =
-      batchOrTransactionRequest
-        .childRequests
-        .filter(rq => rq.resourceId.isDefined && Seq(FHIR_INTERACTIONS.UPDATE, FHIR_INTERACTIONS.DELETE, FHIR_INTERACTIONS.PATCH).contains(rq.interaction))
-        .map(rq => rq.resourceType.get + "/" + rq.resourceId.get)
-    val resourcesReferredMultipleTimes = resourcesToBeChanged.groupBy(identity).filter(_._2.length > 1).keys.toSeq
-    if (resourcesReferredMultipleTimes.nonEmpty)
-      throw new BadRequestException(Seq(OutcomeIssue(
-        FHIRResponse.SEVERITY_CODES.ERROR,
-        FHIRResponse.OUTCOME_CODES.INVALID,
-        None,
-        Some(s"Resource identity overlapping! Resources ${resourcesReferredMultipleTimes.mkString(", ")} are referred multiple times within update/patch/delete requests. Batch/transaction can not be performed ..."),
-        Nil
-      )))
   }
 
 
@@ -332,7 +341,7 @@ object FHIRApiValidator {
    * @return
    */
   def validateAndReturnTypeParameter(fhirRequest:FHIRRequest):Seq[String] = {
-    fhirRequest.queryParams.get("_type") match {
+    (fhirRequest.queryParams.get("_type") : @unchecked) match {
       case Some(List(rtypes)) =>
         val resourceTypes = rtypes.split(',').toSet
         val unsupportedResourceTypes = resourceTypes.diff(fhirConfig.resourceConfigurations.keySet)

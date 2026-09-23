@@ -50,7 +50,7 @@ object FHIRRequestMarshaller {
       HttpRequest()
         .withMethod(method)
         .withUri(getRequestUri(fhirRequest, fhirServerBaseUrl, method))
-        .withHeaders(getHeaders(fhirRequest): _*)
+        .withHeaders(getHeaders(fhirRequest))
 
     getEntity(fhirRequest, method, fhirServerBaseUrl, ctype).foreach(e =>
       request = request.withEntity(e)
@@ -83,8 +83,9 @@ object FHIRRequestMarshaller {
       case FHIR_INTERACTIONS.SEARCH if method == HttpMethods.POST =>
         getQuery(fhirRequest.queryParams).map(FormData(_).toEntity)
       case opr if opr.startsWith("$") =>
-        val body = fhirRequest.resource.getOrElse(JObject())
-        Some(getEntityContent(body, ctype))
+        fhirRequest
+          .resource
+          .map(r => getEntityContent(r, ctype))
       case _ =>
         None
     }
@@ -125,7 +126,14 @@ object FHIRRequestMarshaller {
     val method = getHttpMethod(childRequest)
     var request = JObject(
       "method" -> JString(method.value),
-      "url" -> JString(getRequestUri(childRequest, fhirServerBaseUrl, method).toString().replace(fhirServerBaseUrl.toString(), ""))
+      "url" ->
+        JString(
+          getRequestUri(childRequest, fhirServerBaseUrl, method)
+            .toString()
+            .replace(
+              if(fhirServerBaseUrl.toString().endsWith("/")) fhirServerBaseUrl.toString() else fhirServerBaseUrl.toString() + "/",
+              "")
+        )
     )
     childRequest.ifMatch.foreach(im => request = request ~ ("ifMatch" -> JString(im.m.toString())))
     childRequest.ifModifiedSince.foreach(im => request = request ~ ("ifModifiedSince" -> JString(DateTimeUtil.serializeDateTime(im.date))))
@@ -159,7 +167,8 @@ object FHIRRequestMarshaller {
            FHIR_INTERACTIONS.HISTORY_TYPE |
            FHIR_INTERACTIONS.HISTORY_SYSTEM |
            FHIR_INTERACTIONS.SEARCH |
-           FHIR_INTERACTIONS.CAPABILITIES =>
+           FHIR_INTERACTIONS.CAPABILITIES |
+           FHIR_INTERACTIONS.GET_SEARCH_PAGE =>
 
         fhirRequest.httpMethod.getOrElse(HttpMethods.GET)
 
@@ -178,7 +187,7 @@ object FHIRRequestMarshaller {
    */
   private def getQuery(queryParams: Map[String, List[String]]): Option[Query] = {
     if (queryParams.nonEmpty)
-      Some(Query.apply(queryParams.flatMap(qp => qp._2.map(qpv => qp._1 -> qpv))))
+      Some(Query.apply(queryParams.map(qp => qp._2.map(qpv => qp._1 -> qpv)).toSeq.flatten:_*))
     else
       None
   }
@@ -236,11 +245,16 @@ object FHIRRequestMarshaller {
 
           temp -> (if (method == HttpMethods.GET) getQuery(fhirRequest.queryParams) else None)
 
+        case FHIR_INTERACTIONS.GET_SEARCH_PAGE =>
+          fhirRequest.requestUri.split('?') match {
+            case Array(p, query) => (basePath ++ Uri.Path(p)) -> Some(Uri.Query(query))
+            case Array(p) => basePath ++ Uri.Path(p) -> None
+          }
         case opr if opr.startsWith("$") =>
           var temp = basePath
           fhirRequest.resourceType.foreach(rt => temp = temp./(rt))
           fhirRequest.resourceId.foreach(rid => temp = temp./(rid))
-          temp./(opr) -> (if (method == HttpMethods.GET) getQuery(fhirRequest.queryParams) else None)
+          temp./(opr) -> (if (fhirRequest.queryParams.nonEmpty) getQuery(fhirRequest.queryParams) else None)
       }
 
     var resultUri = fhirServerBaseUri.withPath(path)
@@ -257,7 +271,8 @@ object FHIRRequestMarshaller {
    * @return
    */
   private def getHeaders(fhirRequest: FHIRRequest): Seq[HttpHeader] = {
-    fhirRequest.ifNoneMatch.toSeq ++
+    fhirRequest.prefer.toSeq.map(p => RawHeader("Prefer", p)) ++
+      fhirRequest.ifNoneMatch.toSeq ++
       fhirRequest.ifModifiedSince.toSeq ++
       fhirRequest.ifMatch.toSeq ++
       fhirRequest.ifNoneExist.map(q => RawHeader("If-None-Exist", q)).toSeq ++

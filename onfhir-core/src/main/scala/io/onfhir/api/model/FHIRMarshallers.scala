@@ -8,7 +8,7 @@ import io.onfhir.api.Resource
 import io.onfhir.config.FhirConfigurationManager
 import io.onfhir.config.FhirConfigurationManager.fhirConfig
 import io.onfhir.util.JsonFormatter._
-import org.apache.commons.lang3.StringEscapeUtils
+import org.apache.commons.text.StringEscapeUtils
 import org.json4s.JsonAST.JObject
 
 import scala.collection.immutable.StringOps
@@ -128,7 +128,7 @@ object FHIRMarshallers {
     */
   private def prepareHtml(resource: Resource): String ={
     val prettyJson = resource.toPrettyJson
-    val prettyHtmlJson = new StringOps(prettyJson).lines.map(l => {
+    val prettyHtmlJson = new StringOps(prettyJson).linesIterator.map(l => {
 
       val prefixSpace = " " * l.indexOf(l.trim())
       val trimmed = l.trim()
@@ -193,7 +193,7 @@ object FHIRMarshallers {
     //Construct Http Headers
     val headers = Seq(
       fResponse.lastModified.map(lm => `Last-Modified`(lm)), // Last-Modified header
-      fResponse.newVersion.map(nw => ETag(EntityTag(nw.toString, weak = true))), // ETag header
+      fResponse.newVersion.map(nw => ETag(EntityTag(nw, weak = true))), // ETag header
       fResponse.location.map(l => Location(l)),  // Location Header
       fResponse.authenticateHeader //WWW-Authenticate header if any
     ).filter(_.isDefined).map(_.get).toList

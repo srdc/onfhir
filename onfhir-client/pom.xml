@@ -2,18 +2,18 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <parent>
-        <artifactId>fhir-repository</artifactId>
-        <groupId>io.onfhir</groupId>
-        <version>3.2-SNAPSHOT</version>
-    </parent>
     <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <artifactId>fhir-repository_2.13</artifactId>
+        <groupId>io.onfhir</groupId>
+        <version>${revision}</version>
+    </parent>
 
-    <artifactId>onfhir-client</artifactId>
-
-    <properties>
-        <akka.version>2.6.8</akka.version>
-    </properties>
+    <artifactId>onfhir-client_2.13</artifactId>
+    <name>FHIR Client Library</name>
+    <description>This module a provides a Scala library that you can use as a FHIR client to construct and send FHIR
+        requests (search, CRUD, operations) to a configured FHIR server (similar Firely .Net FHIR client) over HTTP.
+    </description>
 
     <build>
         <sourceDirectory>src/main/scala</sourceDirectory>
@@ -33,11 +33,11 @@
     <dependencies>
         <dependency>
             <groupId>io.onfhir</groupId>
-            <artifactId>onfhir-common</artifactId>
+            <artifactId>onfhir-common_${scala.binary.version}</artifactId>
         </dependency>
         <dependency>
             <groupId>io.onfhir</groupId>
-            <artifactId>onfhir-path</artifactId>
+            <artifactId>onfhir-path_${scala.binary.version}</artifactId>
         </dependency>
 
         <!-- JSON Utilities -->
@@ -72,12 +72,12 @@
         <!-- Unit Testing -->
         <dependency>
             <groupId>org.specs2</groupId>
-            <artifactId>specs2-core_2.12</artifactId>
+            <artifactId>specs2-core_${scala.binary.version}</artifactId>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.specs2</groupId>
-            <artifactId>specs2-junit_2.12</artifactId>
+            <artifactId>specs2-junit_${scala.binary.version}</artifactId>
             <scope>provided</scope>
         </dependency>
     </dependencies>

@@ -2,8 +2,9 @@ package io.onfhir.path
 
 import io.onfhir.path.grammar.{FhirPathExprBaseVisitor, FhirPathExprParser}
 import io.onfhir.path.grammar.FhirPathExprParser.{AndExpressionContext, BooleanLiteralContext, EqualityExpressionContext, ExpressionContext, ExternalConstantTermContext, FunctionContext, FunctionInvocationContext, IdentifierContext, InvocationContext, InvocationExpressionContext, InvocationTermContext, LiteralTermContext, MemberInvocationContext, NumberLiteralContext, ParenthesizedTermContext, StringLiteralContext, TermExpressionContext, ThisInvocationContext, TypeExpressionContext}
+import io.onfhir.path.util.FhirPathUtil
 
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 /**
  * Go over the FHIR Path Expression tree and return the path parts for a FHIR Path path expression (SearchParameter.expression) that defines a path in FHIR content
@@ -30,9 +31,16 @@ class FhirPathExtractor(latestPath:Seq[(String, Seq[(String, String)])] = Nil) e
       throw new FhirPathException("Invalid FHIR Path path expression!")
     val path = new FhirPathExtractor(latestPath).visit(ctx.expression())
 
-    val dataType = ctx.typeSpecifier().qualifiedIdentifier().getText
     val lp = path.last
-    path.dropRight(1) :+ (lp._1 + dataType.capitalize -> lp._2)
+    // If as is used for converting a FHIR resource to a specific resource type, return path
+    // e.g. Bundle.entry[0].resource as Composition
+    if(lp._1 == "resource" && path.dropRight(1).lastOption.exists(_._1.startsWith("entry")))
+      path
+    else {
+      //Otherwise add the data type to the last path item e.g. Condition.abatement.as(Age) --> Condition, abatementAge
+      val dataType = ctx.typeSpecifier().qualifiedIdentifier().getText
+      path.dropRight(1) :+ (lp._1 + dataType.capitalize -> lp._2)
+    }
   }
   /**
    * Handle invocation expressions
@@ -45,7 +53,9 @@ class FhirPathExtractor(latestPath:Seq[(String, Seq[(String, String)])] = Nil) e
       case fn:FunctionInvocationContext =>
         val path = new FhirPathExtractor(latestPath).visit(ctx.expression())
 
-        val fname = fn.function().identifier().getText
+        val (fprefix, fname) = FhirPathUtil.getFunctionName(fn.function())
+        if(fprefix.isDefined)
+          throw new FhirPathException("Invalid FHIR Path path expression ")
         fname match {
           case "where" =>
             val params = fn.function().paramList().expression()
@@ -68,7 +78,7 @@ class FhirPathExtractor(latestPath:Seq[(String, Seq[(String, String)])] = Nil) e
                     throw new FhirPathException("Invalid FHIR Path path expression!")
                   val restrictions = eqExpressions.map(_.asInstanceOf[EqualityExpressionContext]).map(handleEqualityExpression)
                   val lp = path.last._1
-                  path.dropRight(1) :+ (lp -> restrictions)
+                  path.dropRight(1) :+ (lp -> restrictions.toSeq)
                 // e.g. ActivityDefinition.relatedArtifact.where(type='composed-of').resource
                 case e:EqualityExpressionContext =>
                   val restrictions = Seq(handleEqualityExpression(e))
@@ -144,7 +154,8 @@ class FhirPathExtractor(latestPath:Seq[(String, Seq[(String, String)])] = Nil) e
       case t:TermExpressionContext => t.term() match {
         case i:InvocationTermContext => i.invocation() match {
           case f:FunctionInvocationContext =>
-            if(f.function().identifier().getText != "resolve" || (f.function().paramList() != null && f.function().paramList().expression().size() > 0))
+            val (fprefix, fname) = FhirPathUtil.getFunctionName(f.function())
+            if((fname != "resolve" || fprefix.isDefined) || (f.function().paramList() != null && f.function().paramList().expression().size() > 0))
               throw new FhirPathException("Invalid FHIR Path path expression!")
           case _ => throw new FhirPathException("Invalid FHIR Path path expression!")
         }

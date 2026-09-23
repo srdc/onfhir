@@ -14,7 +14,7 @@ import scala.collection.mutable
   * Created by tuncay on 10/3/2017.
   * FHIR Operation response
   */
-class FHIROperationResponse(httpStatus:StatusCode, location:Option[Uri] = None, lastModified:Option[DateTime] = None, newVersion:Option[Long] = None)
+class FHIROperationResponse(httpStatus:StatusCode, location:Option[Uri] = None, lastModified:Option[DateTime] = None, newVersion:Option[String] = None)
   extends FHIRResponse(httpStatus, location = location, lastModified = lastModified, newVersion = newVersion) {
 
   //Return parameters for Operation
@@ -79,7 +79,7 @@ class FHIROperationResponse(httpStatus:StatusCode, location:Option[Uri] = None, 
     * Get output parameters returned from the operation
     * @return
     */
-  def getOutputParams:Seq[(String,FHIROperationParam)] = outputParams
+  def getOutputParams:Seq[(String,FHIROperationParam)] = outputParams.toSeq
 
   /**
    * Get single cardinality output param
@@ -96,7 +96,7 @@ class FHIROperationResponse(httpStatus:StatusCode, location:Option[Uri] = None, 
    * @return
    */
   def getOutputParams(pname:String):Seq[FHIROperationParam] = {
-    outputParams.filter(_._1 == pname).map(_._2)
+    outputParams.filter(_._1 == pname).map(_._2).toSeq
   }
 }
 
@@ -125,7 +125,7 @@ object FHIROperationResponse {
     FHIRUtil.extractValueOption[JObject](parameter, "resource") match {
       case Some(r) => pname -> FHIROperationParam.createSimpleParam(r)
       case None =>
-        parameter.findField(_._1.startsWith("value")).map(_._2) match {
+        parameter.obj.find(_._1.startsWith("value")).map(_._2) match {
           case Some(v) => pname -> FHIROperationParam.createSimpleParam(v)
           case None =>
             val subparts = FHIRUtil.extractValue[Seq[JObject]](parameter, "part")

@@ -12326,6 +12326,12 @@
       "conditionalCreate" : true,
       "conditionalUpdate" : true,
       "conditionalDelete" : "multiple",
+      "operation": [
+        {
+          "name": "health-cards-issue",
+          "definition": "http://hl7.org/fhir/uv/smart-health-cards-and-links/OperationDefinition/patient-i-health-cards-issue"
+        }
+      ],
       "referencePolicy" : ["literal",
       "logical"],
       "searchInclude" : ["Patient.general-practitioner",
@@ -17930,6 +17936,10 @@
     {
         "name" : "lastn",
         "definition" : "http://hl7.org/fhir/OperationDefinition/Observation-lastn"
+    },
+    {
+      "name": "health-cards-issue",
+      "definition": "http://hl7.org/fhir/uv/smart-health-cards-and-links/OperationDefinition/patient-i-health-cards-issue"
     }
     ]
   }]

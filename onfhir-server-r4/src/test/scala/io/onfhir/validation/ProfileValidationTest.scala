@@ -4,7 +4,7 @@ import io.onfhir.api.{DEFAULT_IMPLEMENTED_FHIR_OPERATIONS, DEFAULT_RESOURCE_PATH
 import io.onfhir.api.model.{FhirLiteralReference, FhirReference}
 import io.onfhir.api.util.IOUtil
 import io.onfhir.api.validation.IReferenceResolver
-import io.onfhir.config.{FhirConfig, FhirConfigurationManager, OnfhirConfig, ResourceConf}
+import io.onfhir.config.{FhirConfigurationManager, FhirServerConfig, OnfhirConfig, ResourceConf}
 import io.onfhir.r4.config.FhirR4Configurator
 import io.onfhir.r4.parsers.StructureDefinitionParser
 import org.json4s.JsonAST.JObject
@@ -20,12 +20,12 @@ import scala.io.Source
 
 @RunWith(classOf[JUnitRunner])
 class ProfileValidationTest extends Specification {
-  var dataTypeProfileResources = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS, "profiles-types.json", Set("StructureDefinition"))
-  var resourceProfileResources = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS, "profiles-resources.json", Set("StructureDefinition"))
+  var dataTypeProfileResources = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4, "profiles-types.json", Set("StructureDefinition"))
+  var resourceProfileResources = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4, "profiles-resources.json", Set("StructureDefinition"))
 
   var r4Configurator = new FhirR4Configurator()
 
-  var fhirConfig = new FhirConfig("R4")
+  var fhirConfig = new FhirServerConfig("R4")
   fhirConfig.FHIR_RESOURCE_TYPES = resourceProfileResources.flatMap(r4Configurator.getTypeFromStructureDefinition).toSet
   val allDataTypes = dataTypeProfileResources.flatMap(r4Configurator.getTypeFromStructureDefinition)
   fhirConfig.FHIR_COMPLEX_TYPES = allDataTypes.filter(_.head.isUpper).toSet
@@ -36,13 +36,13 @@ class ProfileValidationTest extends Specification {
   //Initialize the environment
   val resourceProfiles = resourceProfileResources.map(sdParser.parseProfile)
   val dataTypeProfiles = dataTypeProfileResources.map(sdParser.parseProfile)
-  val otherProfiles = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS, "profiles-others.json", Set("StructureDefinition")).map(sdParser.parseProfile)
-  val extensions = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS, "extension-definitions.json", Set("StructureDefinition")).map(sdParser.parseProfile)
+  val otherProfiles = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4, "profiles-others.json", Set("StructureDefinition")).map(sdParser.parseProfile)
+  val extensions = IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4, "extension-definitions.json", Set("StructureDefinition")).map(sdParser.parseProfile)
 
   val valueSetsOrCodeSystems =
-    IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS,"valuesets.json", Set("ValueSet", "CodeSystem")) ++
-      IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS,"v3-codesystems.json", Set("ValueSet", "CodeSystem")) ++
-      IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS,"v2-tables.json", Set("ValueSet", "CodeSystem"))
+    IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4,"valuesets.json", Set("ValueSet", "CodeSystem")) ++
+      IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4,"v3-codesystems.json", Set("ValueSet", "CodeSystem")) ++
+      IOUtil.readStandardBundleFile(OnfhirConfig.baseDefinitions, DEFAULT_RESOURCE_PATHS.BASE_DEFINITONS_R4,"v2-tables.json", Set("ValueSet", "CodeSystem"))
 
   val extraProfiles = Seq(
     IOUtil.readModuleResource("/fhir/validation/profiles/MyObservation.StructureDefinition.json"),
@@ -51,11 +51,25 @@ class ProfileValidationTest extends Specification {
     IOUtil.readModuleResource("/fhir/validation/profiles/MyList.StructureDefinition.json"),
     IOUtil.readModuleResource("/fhir/validation/profiles/MyList2.StructureDefinition.json"),
     IOUtil.readModuleResource("/fhir/validation/profiles/MyExtension.StructureDefinition.json"),
-    IOUtil.readModuleResource("/fhir/validation/profiles/MyExtension2.StructureDefinition.json")
+    IOUtil.readModuleResource("/fhir/validation/profiles/MyExtension2.StructureDefinition.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/MyFamilyMemberHistory.StructureDefinition.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/MyFamilyMemberHistoryRelationshipExtension1.StructureDefinition.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/MyFamilyMemberHistoryRelationshipExtension2.StructureDefinition.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/MyFamilyMemberHistoryRelationshipExtension3.StructureDefinition.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-observation-clinical-result.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-observation-lab.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-birthsex.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-ethnicity.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-genderIdentity.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-patient.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-race.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-sex.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-specimen.json"),
+    IOUtil.readModuleResource("/fhir/validation/profiles/StructureDefinition-us-core-tribal-affiliation.json")
   ).map(sdParser.parseProfile)
 
 
-  fhirConfig.profileRestrictions = (resourceProfiles ++ dataTypeProfiles ++ otherProfiles ++ extensions ++ extraProfiles).map(p => p.url -> p).toMap
+  fhirConfig.profileRestrictions = (resourceProfiles ++ dataTypeProfiles ++ otherProfiles ++ extensions ++ extraProfiles).map(p => p.url -> Map("latest" -> p)).toMap
   fhirConfig.valueSetRestrictions = new TerminologyParser().parseValueSetBundle(valueSetsOrCodeSystems)
 
   //Make reference validation policy as enforced for DiagnosticReport
@@ -65,7 +79,7 @@ class ProfileValidationTest extends Specification {
       profile = None,
       supportedProfiles = Set.empty[String],
       interactions = Set.empty[String],
-      searchParams = Set.empty[String],
+      searchParams = Set.empty,
       versioning = "no-version",
       readHistory = true,
       updateCreate = true,
@@ -404,6 +418,29 @@ class ProfileValidationTest extends Specification {
       var issues = Await.result(fhirContentValidator.validateComplexContent(cptStatement), 1 minutes)
       issues.exists(_.severity == "error") mustEqual(false)
     }
+
+    "validate discriminator $this with child restrictions" in {
+      var fh =  JsonMethods.parse(Source.fromInputStream(getClass.getResourceAsStream("/fhir/validation/valid/familymemberhistory1.json")).mkString).asInstanceOf[JObject]
+      val fhirContentValidator = FhirContentValidator(fhirConfig, "https://www.medizininformatik-initiative.de/fhir/ext/modul-molgen/StructureDefinition/familienanamnese")
+      var issues = Await.result(fhirContentValidator.validateComplexContent(fh), 1 minutes)
+      issues.exists(_.severity == "error") mustEqual(false)
+    }
+
+    "validate extended slices" in {
+      val valid = JsonMethods.parse(Source.fromInputStream(getClass.getResourceAsStream("/fhir/validation/valid/us-core-lab.json")).mkString).asInstanceOf[JObject]
+      val fhirContentValidator = FhirContentValidator(fhirConfig, "http://hl7.org/fhir/us/core/StructureDefinition/us-core-observation-lab")
+      var issues = Await.result(fhirContentValidator.validateComplexContent(valid), 1 minutes)
+      issues.exists(_.severity == "error") mustEqual (false)
+
+      val invalid = JsonMethods.parse(Source.fromInputStream(getClass.getResourceAsStream("/fhir/validation/invalid/us-core-lab-invalid.json")).mkString).asInstanceOf[JObject]
+      issues = Await.result(fhirContentValidator.validateComplexContent(invalid), 1 minutes)
+      issues.exists(_.severity == "error") mustEqual (true)
+
+      val invalid2 = JsonMethods.parse(Source.fromInputStream(getClass.getResourceAsStream("/fhir/validation/invalid/us-core-lab-invalid2.json")).mkString).asInstanceOf[JObject]
+      issues = Await.result(fhirContentValidator.validateComplexContent(invalid2), 1 minutes)
+      issues.exists(_.severity == "error") mustEqual (true)
+    }
+
 
   }
 }

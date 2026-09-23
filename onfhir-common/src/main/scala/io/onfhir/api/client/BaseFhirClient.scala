@@ -11,6 +11,14 @@ import scala.concurrent.ExecutionContext
 abstract class BaseFhirClient extends IOnFhirClient {
 
   /**
+   * Initalize FHIR Capabilities request builder
+   *  @return
+   */
+  def capabilities():FhirMetadataRequestBuilder = {
+    new FhirMetadataRequestBuilder(this)
+  }
+
+  /**
    * Initiate FHIR Create request builder
    * @param resource
    * @return
@@ -153,9 +161,7 @@ abstract class BaseFhirClient extends IOnFhirClient {
   def search(rtype:String, count:Int):FhirSearchRequestBuilder = {
     new FhirSearchRequestBuilder(this, rtype, Some(count))
   }
-  def search(rtype:String, count:Int, page:Long):FhirSearchRequestBuilder = {
-    new FhirSearchRequestBuilder(this, rtype, Some(count), Some(page))
-  }
+
 
   /**
    * All FHIR operations
@@ -173,6 +179,9 @@ abstract class BaseFhirClient extends IOnFhirClient {
   def transaction():FhirBatchTransactionRequestBuilder = {
     new FhirBatchTransactionRequestBuilder(this, isBatch = false)
   }
+
+  def getSearchPage(link:String):FhirGetSearchPageRequestBuilder =
+    new FhirGetSearchPageRequestBuilder(this, link)
 }
 
 object FhirClientUtil {

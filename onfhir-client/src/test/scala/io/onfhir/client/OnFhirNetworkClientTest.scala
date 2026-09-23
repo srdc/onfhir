@@ -1,27 +1,30 @@
 package io.onfhir.client
 
+import akka.actor.ActorSystem
 import akka.http.javadsl.model.StatusCodes
 import io.onfhir.api.Resource
-import io.onfhir.api.client.{FHIRHistoryBundle, FHIRSearchSetBundle, FHIRTransactionBatchBundle}
+import io.onfhir.api.client.{FHIRHistoryBundle, FHIRSearchSetBundle, FHIRTransactionBatchBundle, FhirClientException}
 import io.onfhir.api.model.FHIRResponse
 import io.onfhir.api.util.FHIRUtil
+import io.onfhir.path.FhirPathEvaluator
 
 import scala.concurrent.duration.DurationInt
 import scala.io.Source
 import io.onfhir.util.JsonFormatter._
-import org.json4s.JsonAST.{JObject, JString}
+import org.json4s.JsonAST.{JNothing, JNull, JObject, JString}
 import org.specs2.concurrent.ExecutionEnv
 import org.specs2.mutable.Specification
 
 import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.language.postfixOps
 
 object OnFhirNetworkClientTest extends Specification {
-  val baseUrl = "http://localhost:8080/fhir"
-  val patientWithoutId =  Source.fromInputStream(getClass.getResourceAsStream("/patient-without-id.json")).mkString.parseJson
-  val obsGlucose = Source.fromInputStream(getClass.getResourceAsStream("/observation-glucose.json")).mkString.parseJson
-
+  val baseUrl = "http://127.0.0.1:8080/fhir"
+  val patientWithoutId: Resource =  Source.fromInputStream(getClass.getResourceAsStream("/patient-without-id.json")).mkString.parseJson
+  val obsGlucose: Resource = Source.fromInputStream(getClass.getResourceAsStream("/observation-glucose.json")).mkString.parseJson
+  implicit val actorSystem: ActorSystem = ActorSystem("OnFhirClientTest")
   implicit val ec:ExecutionContext = ExecutionContext.global
-  val onFhirClient = OnFhirNetworkClient.apply(baseUrl)
+  val onFhirClient: OnFhirNetworkClient = OnFhirNetworkClient.apply(baseUrl)
   implicit val ee: ExecutionEnv = ExecutionEnv.fromGlobalExecutionContext
   var createdResource:Resource = _
   sequential
@@ -155,6 +158,29 @@ object OnFhirNetworkClientTest extends Specification {
       itr.next().map(_.searchResults.length) must be_==(1).await
     }
 
+    "should help retrieving a searchset page from the link" in {
+       var bundle:FHIRSearchSetBundle =
+          Await.result(onFhirClient.getSearchPage("/Patient?gender=male&_count=2"), 5 seconds)
+      bundle.searchResults.length mustEqual 2
+      bundle.hasNext() mustEqual true
+
+      bundle = Await.result(onFhirClient.next(bundle), 5 seconds)
+      bundle.searchResults.length mustEqual 1
+      bundle.hasNext() mustEqual false
+
+      bundle = Await.result(onFhirClient.getSearchPage("http://127.0.0.1:8080/fhir/Patient?gender=male&_count=2"), 5 seconds)
+      bundle.searchResults.length mustEqual 2
+      bundle.hasNext() mustEqual true
+    }
+
+    "should help searching resources - starting from a page" in {
+      var bundle: FHIRSearchSetBundle = Await.result(
+        onFhirClient
+          .search("Patient", count = 1)
+          .where("gender", "male").setPaginationParam("_page", 5), 5 seconds)
+      bundle.searchResults.length mustEqual 0
+    }
+
     "should help searching resources- compartment search" in {
       onFhirClient
         .update(obsGlucose).execute().map(_.httpStatus.isSuccess()) must be_==(true).await
@@ -198,6 +224,8 @@ object OnFhirNetworkClientTest extends Specification {
 
       resource.map(r =>FHIRUtil.extractValue[String](r, "status")) must be_==("final").await
     }
+
+
 
     "should help retrieving history of a resource" in {
       val bundle:FHIRHistoryBundle =  Await.result(
@@ -257,7 +285,6 @@ object OnFhirNetworkClientTest extends Specification {
       opResponse.httpStatus mustEqual(StatusCodes.OK)
       opResponse.getOutputParam("return") must not beEmpty
     }
-
   }
 
 }

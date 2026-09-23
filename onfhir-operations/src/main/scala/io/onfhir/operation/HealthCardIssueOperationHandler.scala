@@ -9,8 +9,7 @@ import io.onfhir.api.model.{FHIROperationRequest, FHIROperationResponse, FHIRRes
 import io.onfhir.api.parsers.FHIRSearchParameterValueParser
 import io.onfhir.api.service.FHIROperationHandlerService
 import io.onfhir.api.util.FHIRUtil
-import io.onfhir.config.{FhirConfigurationManager, OnfhirConfig}
-import io.onfhir.db.ResourceManager
+import io.onfhir.config.{FhirConfigurationManager, IFhirConfigurationManager, OnfhirConfig}
 import io.onfhir.exception.BadRequestException
 import io.onfhir.util.JsonFormatter._
 import org.json4s.JsonDSL._
@@ -20,7 +19,7 @@ import java.util.zip.Deflater
 import scala.concurrent.Future
 import scala.util.Try
 
-class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
+class HealthCardIssueOperationHandler(fhirConfigurationManager: IFhirConfigurationManager) extends FHIROperationHandlerService(fhirConfigurationManager: IFhirConfigurationManager) {
 
   private val HEALTH_CARD_TYPE = "https://smarthealth.cards#health-card"
 
@@ -53,7 +52,7 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
   }
 
   private def prepareBundle(operationRequest: FHIROperationRequest, resourceType: Option[String], resourceId: Option[String]): Future[Resource] = {
-    ResourceManager.getResource(resourceType.get, resourceId.get, excludeExtraFields = true) flatMap { patientOpt =>
+    fhirConfigurationManager.resourceManager.getResource(resourceType.get, resourceId.get, excludeExtraFields = true) flatMap { patientOpt =>
       if (patientOpt.isEmpty) {
         throw new BadRequestException(Seq(
           OutcomeIssue(FHIRResponse.SEVERITY_CODES.ERROR,
@@ -75,11 +74,11 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
             case "Patient" =>
               Future.apply(List(cleanJson(patient, defaultElementsToRemove)))
             case resourceType @ ("Condition"|"Observation"|"MedicationStatement") =>
-              ResourceManager.searchResources(resourceType, getParams(resourceType, Map[String, List[String]]("subject" -> List(patientRef), "code" -> codes.toList)), excludeExtraParams = true)
-                .map(_._2.map(resource => cleanJson(resource, defaultElementsToRemove ++ List("asserter", "performer", "category"))))
+              fhirConfigurationManager.resourceManager.searchResources(resourceType, getParams(resourceType, Map[String, List[String]]("subject" -> List(patientRef), "code" -> codes.toList)), excludeExtraParams = true)
+                .map(_.matches.map(resource => cleanJson(resource, defaultElementsToRemove ++ List("asserter", "performer", "category"))))
             case "FamilyMemberHistory" =>
-              ResourceManager.searchResources("FamilyMemberHistory", getParams("FamilyMemberHistory", Map[String, List[String]]("patient" -> List(patientRef), "code" -> codes.toList)), excludeExtraParams = true)
-                .map(_._2.map(resource => cleanJson(resource, defaultElementsToRemove)))
+              fhirConfigurationManager.resourceManager.searchResources("FamilyMemberHistory", getParams("FamilyMemberHistory", Map[String, List[String]]("patient" -> List(patientRef), "code" -> codes.toList)), excludeExtraParams = true)
+                .map(_.matches.map(resource => cleanJson(resource, defaultElementsToRemove)))
             case _ => Future.apply(List.empty[Resource])
           }
         )
@@ -95,7 +94,7 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
   }
 
   private def getParams(resourceType: String, params: Map[String, List[String]]) = {
-    FHIRSearchParameterValueParser.parseSearchParameters(resourceType, params.filter(_._2.nonEmpty))
+    fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(resourceType, params.filter(_._2.nonEmpty))
   }
 
   // Function to recursively remove specified fields from JSON
@@ -137,10 +136,9 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
   private def getValueSets(operationRequest: FHIROperationRequest) = {
     val vsParams = operationRequest.extractParamValues[String]("credentialValueSet")
     (if (vsParams.nonEmpty) {
-      val searchParams:List[Parameter] = FHIRSearchParameterValueParser.parseSearchParameters("ValueSet", Map("url" -> vsParams.toList))
-      ResourceManager.searchResources("ValueSet", searchParams, true) map {
-        case (_, valueSets, _) =>
-          valueSets.flatMap(valueSet => (valueSet \ "compose" \ "include").extract[JArray].values.flatMap(value => {
+      val searchParams:List[Parameter] = fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters("ValueSet", Map("url" -> vsParams.toList))
+      fhirConfigurationManager.resourceManager.searchResources("ValueSet", searchParams, true) map { result =>
+          result.matches.flatMap(valueSet => (valueSet \ "compose" \ "include").extract[JArray].values.flatMap(value => {
             val system = (value.asInstanceOf[JObject] \ "system").extract[String]
             (value.asInstanceOf[JObject] \ "concept").extract[JArray].values.map(concept => system + '|' + (concept.asInstanceOf[JObject] \ "code").extract[String])
           }))

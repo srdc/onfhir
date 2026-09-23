@@ -1,17 +1,16 @@
 package io.onfhir.validation
 
 import java.net.URI
-
 import io.onfhir.api
 import io.onfhir.api.{FHIR_DATA_TYPES, FHIR_ROOT_URL_FOR_DEFINITIONS, Resource}
 import io.onfhir.api.model.FHIRResponse.{OUTCOME_CODES, SEVERITY_CODES}
 import io.onfhir.api.model.{FhirLiteralReference, OutcomeIssue}
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.validation._
-import io.onfhir.config.FhirConfig
+import io.onfhir.config.BaseFhirConfig
 import io.onfhir.exception.InitializationException
 import io.onfhir.path.{FhirPathComplex, FhirPathEvaluator}
-import org.json4s.JInt
+import org.json4s.{JInt, JNothing, JNull}
 import org.json4s.JsonAST.{JArray, JBool, JDecimal, JDouble, JLong, JObject, JString, JValue}
 import io.onfhir.util.JsonFormatter.formats
 import org.slf4j.{Logger, LoggerFactory}
@@ -30,11 +29,16 @@ import scala.util.matching.Regex
  * @param resourceValidator   onFhir resource validator (if given used to recursively validate contained resources and bundle entries)
  */
 class FhirContentValidator(
-                            fhirConfig:FhirConfig,
+                            fhirConfig:BaseFhirConfig,
                             profileUrl:String,
                             referenceResolver:Option[IReferenceResolver] = None,
                             resourceValidator:Option[IFhirResourceValidator] = None
-                          )(implicit val ec:ExecutionContext) extends AbstractFhirContentValidator(fhirConfig, profileUrl, referenceResolver) {
+                          )(implicit val ec:ExecutionContext)
+  extends AbstractFhirContentValidator(
+    fhirConfig,
+    profileUrl,
+    referenceResolver,
+    resourceValidator.flatMap(_.getTerminologyValidator()).getOrElse(FhirTerminologyValidator.apply(fhirConfig, Nil))) {
   protected val logger: Logger = LoggerFactory.getLogger(this.getClass)
   //Temporary store of bundle content for bundle validations
   private var bundle:Option[Resource] = None
@@ -46,7 +50,7 @@ class FhirContentValidator(
   def validateComplexContent(value: JObject): Future[Seq[OutcomeIssue]] = {
     logger.debug(s"Validating against profile chain starting with $profileUrl...")
     if (rootProfileChain.isEmpty)
-      throw new InitializationException(s"Resource profile with url $profileUrl is nor recognized in this onFhir setup !")
+      throw new InitializationException(s"Resource profile with url $profileUrl is not recognized in this onFhir setup !")
 
     for {
       issues <- validateComplexContentAgainstProfile(rootProfileChain, value, None, Nil)
@@ -75,6 +79,7 @@ class FhirContentValidator(
               .filter(!_._2)
               .map(_._1)
               .map(reference => ConstraintFailure(s"Referenced resource ${reference._1.getReference()} does not exist!"))
+              .toSeq
           )
         )
       })
@@ -144,7 +149,7 @@ class FhirContentValidator(
                   //Add the field to validated fields
                   validatedFields += fieldName
                   //Find all restrictions chain defined for the field (in priority order)
-                  val elementRestrictions = findElementRestrictionsChain(fieldName, allRestrictions)
+                  val elementRestrictions = findElementRestrictionsChain(fieldName, dataType, allRestrictions)
                   //Possible primitive extension
                   val possiblePrimitiveExtension = possiblePrimitiveExtensions.get(field)
                   //Validate element
@@ -154,7 +159,7 @@ class FhirContentValidator(
     )
 
     //Find out primitives that are not with a value e.g. birthDate does not exist but _birthDate exist
-    val primitivesWithoutValues = possiblePrimitiveExtensions.filterKeys( k => !validatedFields.contains(k))
+    val primitivesWithoutValues = possiblePrimitiveExtensions.view.filterKeys( k => !validatedFields.contains(k))
     val primitiveWithoutValuesIssuesFuture =
       Future.sequence(
         primitivesWithoutValues
@@ -162,7 +167,7 @@ class FhirContentValidator(
           .map {
             case (field, fieldValue) =>
               //Find out the field name and DataType for the given field
-              extractFieldNameAndDataType(field, allRestrictions) match {
+              (extractFieldNameAndDataType(field, allRestrictions) : @unchecked) match {
                 case None =>
                   Future.apply {
                     if (!isAllAbstract || forceRecognitionOfElementsEvenForAbstractChain)
@@ -173,8 +178,8 @@ class FhirContentValidator(
                 case Some((fieldName, dataType)) if fhirConfig.FHIR_PRIMITIVE_TYPES.contains(dataType) =>
                   validatedFields += fieldName
                   //Find all restrictions chain defined for the field (in priority order)
-                  val elementRestrictions = findElementRestrictionsChain(fieldName, allRestrictions)
-                  val cardinalityIssues = evaluateCardinalityConstraints(dataType, fieldValue, elementRestrictions.flatMap(_._1))
+                  val elementRestrictions = findElementRestrictionsChain(fieldName, dataType, allRestrictions)
+                  val cardinalityIssues = evaluateCardinalityAndTypeConstraints(dataType, fieldValue, elementRestrictions.flatMap(_._1))
                   if(cardinalityIssues.nonEmpty)
                     Future.apply(FhirContentValidator.convertToOutcomeIssue(FHIRUtil.mergeElementPath(parentPath, s"_$field"), cardinalityIssues))
                   else
@@ -230,7 +235,7 @@ class FhirContentValidator(
   private def validateElement(path: String, fieldName: String, dataType: String, value: JValue, elementRestrictions: Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])], possiblePrimitiveExtension:Option[JValue]): Future[Seq[OutcomeIssue]] = {
     logger.debug(s"Validating element at path $path with field $fieldName and data type $dataType...")
     //First perform cardinality validations
-    val cardinalityValidations = evaluateCardinalityConstraints(dataType, value, elementRestrictions.flatMap(_._1))
+    val cardinalityValidations = evaluateCardinalityAndTypeConstraints(dataType, value, elementRestrictions.flatMap(_._1))
     //If there is an error in cardinality directly return it
     if (cardinalityValidations.nonEmpty)
       Future.apply(FhirContentValidator.convertToOutcomeIssue(path, cardinalityValidations))
@@ -243,7 +248,7 @@ class FhirContentValidator(
         furtherValidateSlicedElement(allSlicingDefs, path, fieldName, dataType, value, elementRestrictions)
       } else {
         //Normalize paths for sub elements
-        val normalDefinitions = normalizePathsForSubElements(fieldName, elementRestrictions)
+        val normalDefinitions = normalizePathsForSubElements(fieldName, dataType, elementRestrictions)
         value match {
           case JArray(arr) =>
             // if extension of primitive exists, it should also be an array
@@ -326,7 +331,7 @@ class FhirContentValidator(
         .sortWith((i1, i2) => i1._1.map(_._2).getOrElse(Integer.MAX_VALUE) < i2._1.map(_._2).getOrElse(Integer.MAX_VALUE)) //Sort them according to their index
 
     //Normalize paths for sub elements
-    val normalDefinitions = normalizePathsForSubElements(fieldName, elementRestrictions)
+    val normalDefinitions = normalizePathsForSubElements(fieldName, dataType, elementRestrictions)
 
     var arrIndex = -1
     val slicingErrors = slicesValuesMatchings
@@ -361,9 +366,14 @@ class FhirContentValidator(
                 None
             failures = failures ++ orderFailure.toSeq
 
+            val matchedValues  = sliceValues match {
+              case Nil => JNothing
+              case oth => JArray(oth.map(_._1).toList)
+            }
+
             //Cardinality checks on the slice values
             failures = failures ++
-              evaluateCardinalityConstraints(dataType, JArray(sliceValues.map(_._1).toList), Seq(svm._4), testArray = false)
+              evaluateCardinalityConstraints(matchedValues, Seq(svm._4), testArray = false)
                 .map(cf => ConstraintFailure(s"Based on the slice definition '${svm._1}': ${cf.errorOrWarningMessage}"))
 
             failures
@@ -494,7 +504,7 @@ class FhirContentValidator(
         //Find profile chain for each profile
         val profileChains =
           profileUrls
-            .map(fhirConfig.findProfileChain).sortWith((c1, c2) => c1.size >= c2.size)
+            .map(url => fhirConfig.findProfileChainByCanonical(url)).sortWith((c1, c2) => c1.size >= c2.size)
         //Get all urls
         var allUrls = profileChains.flatMap(_.map(_.url)).toSet
         val totalNumUrls = allUrls.size
@@ -557,31 +567,54 @@ class FhirContentValidator(
    * @return
    */
   private def evaluateMatcher(value: JValue, dataType: String, matchers: Map[String, Seq[FhirRestriction]]): Boolean = {
-    //The value should satisfy for each matcher
-    matchers.forall {
+    val matcherPaths = matchers.keys.toSeq
+    //If there is a hierarchy within the matchers (discriminator path shows a root element where other matchers are about sub elements of that element)
+    val rootMatcher = matchers.find(m => m._1 == "$this" || matcherPaths.forall(_.startsWith(m._1)))
+    val childMatchers = if(rootMatcher.isEmpty) matchers else matchers - rootMatcher.get._1
+    //Find that root matcher and evaluate it first, while evaluating child matchers according to its existence
+    rootMatcher match {
+      case Some(rm) => checkIfMatcherMatches(value, dataType, rm, childMatchers.toSeq)
+      //Otherwise evaluate all child matchers also checking if there are further descendant of that matcher
+      case None =>
+        childMatchers.forall(cm =>
+          checkIfMatcherMatches(value, dataType, cm,  childMatchers.filter(cmm => cm._1 != cmm._1 && cmm._1.startsWith(cm._1)).toSeq)
+        )
+    }
+  }
+
+  /**
+   * Checks if a slicing matcher is satisfied with given value
+   * @param value
+   * @param dataType
+   * @param matcher
+   * @param childMatchers
+   * @return
+   */
+  private def checkIfMatcherMatches(value: JValue, dataType: String, matcher:(String, Seq[FhirRestriction]), childMatchers:Seq[(String, Seq[FhirRestriction])]):Boolean = {
+    matcher match {
       //If a slicing over the type of current element, just check if type is correct
       case ("$this", Seq(TypeRestriction(dataTypes))) => dataTypes.map(_._1).contains(dataType)
       //A referenced Resource type restriction e.g. item.resolve() with Patient type
-      case (p, Seq(TypeRestriction(dataTypes))) if  p.endsWith("resolve()") && dataTypes.flatMap(_._2).isEmpty =>
+      case (p, Seq(TypeRestriction(dataTypes))) if p.endsWith("resolve()") && dataTypes.flatMap(_._2).isEmpty =>
         //Get the path to the Reference element
         var refPath = p.replace("resolve()", "")
-        if(refPath.endsWith("."))
+        if (refPath.endsWith("."))
           refPath = refPath.dropRight(1)
 
-        if(!value.isInstanceOf[JObject])
+        if (!value.isInstanceOf[JObject])
           false
         else
           refPath match {
             case "" =>
               Try(FHIRUtil.parseReference(value)).toOption match {
-                case Some(FhirLiteralReference(_ ,rtype, _, _)) =>
+                case Some(FhirLiteralReference(_, rtype, _, _)) =>
                   dataTypes.map(_._1).contains(rtype)
                 case _ =>
                   false
               }
             case p => FhirPathEvaluator().evaluate(p, value).exists {
               case FhirPathComplex(ref) => Try(FHIRUtil.parseReference(ref)).toOption match {
-                case Some(FhirLiteralReference(_ ,rtype, _, _)) =>
+                case Some(FhirLiteralReference(_, rtype, _, _)) =>
                   dataTypes.map(_._1).contains(rtype)
                 case _ =>
                   false
@@ -591,17 +624,26 @@ class FhirContentValidator(
           }
       //Otherwise
       case m =>
-        val matcherPath = m._1.replaceAll("\\[x\\]", "") //remove
+        var matcherPath = m._1.replaceAll("\\[x\\]", "") //remove
+        //TODO Better handle this part
+        if (!matcherPath.contains("extension(") && matcherPath.contains(":"))
+          matcherPath =
+            matcherPath
+              .split('.')
+              .map(pathItem => pathItem.takeWhile(_ != ':'))
+              .mkString(".")
 
         val result = FhirPathEvaluator(referenceResolver).evaluate(matcherPath, value) //Evaluate the Discriminator path
-        result.exists(cv => //A result should exist, which match the the given restriction
+        result
+          .exists(cv => //A result should exist, which match the the given restriction
             m._2
               .forall(
                 _.matches(cv.toJson, this) //Evaluate the restriction
-               )
-          ) ||
-          //Non existance restriction for the element
-          (result.isEmpty && m._2.length == 1 && m._2.head.isInstanceOf[CardinalityMaxRestriction] && m._2.head.asInstanceOf[CardinalityMaxRestriction].n == 0)
+              ) && //Child matchers should also match (matchers defined on child elements of root matcher)
+                childMatchers.forall(cm => checkIfMatcherMatches(value, dataType, cm, childMatchers.filter(cmm => cm._1 != cmm._1 && cmm._1.startsWith(cm._1))))
+        ) ||
+          (result.isEmpty &&
+            (m._2.length == 1 && m._2.head.isInstanceOf[CardinalityMaxRestriction] && m._2.head.asInstanceOf[CardinalityMaxRestriction].n == 0)) // non-existent restriction for the element
     }
   }
 
@@ -661,14 +703,14 @@ class FhirContentValidator(
       val discriminatorRestrictions: Seq[Seq[(String, FhirRestriction)]] =
         disc._1 match {
           case "value" | "pattern" =>
-            //Handle extensions
+            //Handle slicing on extensions
             if(disc._2 == "url" && sliceRestriction.path.contains("extension")) {
-              sliceRestriction.restrictions.get(ConstraintKeys.DATATYPE) match {
+              (sliceRestriction.restrictions.get(ConstraintKeys.DATATYPE) : @unchecked) match {
                 //If this is a restriction on resource profile that mentions an Extension profile, find the url of that extension profile
-                case Some(TypeRestriction(typs)) =>
+                case Some(TypeRestriction(typs)) if typs.head._2.nonEmpty =>
                   val extensionUrl = typs.head._2.head
                   Seq(Seq(disc._2 -> FixedOrPatternRestriction(JString(extensionUrl), isFixed = true)))
-                case None =>
+                case _ =>
                   //If there is no such type restriction, we are inside a restriction definition and there should be a element definition for url that has fixed value
                   sliceSubElements
                     .map(_.find(_._1 == "url")
@@ -681,8 +723,10 @@ class FhirContentValidator(
                 .map(
                   _.map(
                     _.map(er => er._1 ->
-                      er._2.restrictions
-                        .filterKeys(k => k == ConstraintKeys.PATTERN || k == ConstraintKeys.BINDING || k == ConstraintKeys.MAX).values //These restrictions can be related with value or pattern
+                      er._2
+                        .restrictions
+                        .filter(k => k._1 == ConstraintKeys.PATTERN || k._1 == ConstraintKeys.BINDING || (k._1 == ConstraintKeys.MAX && k._2.asInstanceOf[CardinalityMaxRestriction].n == 0))
+                        .values //These restrictions can be related with value or pattern
                       )
                       .filter(_._2.nonEmpty)
                       .flatMap(er => er._2.toSeq.map(r => er._1 -> r))))
@@ -693,7 +737,7 @@ class FhirContentValidator(
               _.map(
                 _.map(er => er._1 ->
                   er._2.restrictions
-                    .filterKeys(k => k == ConstraintKeys.MIN || k == ConstraintKeys.MAX).values
+                    .view.filterKeys(k => k == ConstraintKeys.MIN || k == ConstraintKeys.MAX).values
                 ) //
                   .filter(_._2.nonEmpty)
                   .flatMap(x => x._2.toSeq.map(r => x._1 -> r))
@@ -779,10 +823,10 @@ class FhirContentValidator(
       afterResolvingPathItems match {
         //If there is no path, then just return the targeted profile chain
         case Nil =>
-          Right(fhirConfig.findProfileChain(referencedProfile))
+          Right(fhirConfig.findProfileChainByCanonical(referencedProfile))
         case _ =>
           //Otherwise Load the profile chain, and find the definition path for it
-          val subElementsOfReferenced = fhirConfig.findProfileChain(referencedProfile).map(_.elementRestrictions)
+          val subElementsOfReferenced = fhirConfig.findProfileChainByCanonical(referencedProfile).map(_.elementRestrictions)
           val (suffixElementDefPath, suffixElementActualPath) = findDefinitionAndActualPath(afterResolvingPathItems, subElementsOfReferenced)
 
           Left(
@@ -802,19 +846,21 @@ class FhirContentValidator(
     else {
       val (defPath,actualPath) = findDefinitionAndActualPath(discPathItems, sliceSubElements)
       defPath match {
-        case "$this" => Left(Nil)
+        case "$this" =>
+          Left(Seq(Seq(defPath -> sliceRestriction)) ++ sliceSubElements)
+        //Ignore this as we handle extensions separately
         case "url" if sliceRestriction.path.contains("extension") =>  Left(Nil)
         case _ =>
           Left(
             findSubElementRestrictions(defPath, sliceSubElements, discriminatorType== "value" || discriminatorType == "pattern")
               .map(ers => ers
                 .map(er =>  {
-                //if the target element has the restriction, then the path is discriminator path itself
-                if(er._1 == defPath)
-                  actualPath -> er._2
-                //If the children of the target element has the restrictions, then merge the after paths with discriminator path
-                else
-                  actualPath + "." + er._1.replace(defPath +".", "") -> er._2
+                  //if the target element has the restriction, then the path is discriminator path itself
+                  if(er._1.count(_ == '.') == defPath.count(_ == '.'))
+                    actualPath -> er._2
+                  //If the children of the target element has the restrictions, then merge the after paths with discriminator path
+                  else
+                    actualPath + "." + er._1.replace(defPath +".", "") -> er._2
               }))
           )
       }
@@ -855,7 +901,7 @@ class FhirContentValidator(
       case ot if ot.startsWith("ofType(") =>
         //just skip ofType for definition path
         val typ = ot.drop(7).dropRight(1)
-        finalActualPath = Some(finalActualPath + typ.capitalize) //e.g. value.ofType(Quantity) --> valueQuantity
+        finalActualPath = Some(s"${finalActualPath.getOrElse("")}${typ.capitalize}") //e.g. value.ofType(Quantity) --> valueQuantity
       case valueAfterExt if valueAfterExt.startsWith("value") && discriminatorPathItems.apply(pathAndIndex._2 - 1).startsWith("extension(") =>
         finalDefinitionPath = Some(FHIRUtil.mergeElementPath(finalDefinitionPath, "value[x]"))
         finalActualPath = Some(FHIRUtil.mergeElementPath(finalActualPath, valueAfterExt))
@@ -900,10 +946,52 @@ class FhirContentValidator(
    * @return
    */
   private def findSlices(fieldName: String, subElementRestrictions: Seq[Seq[(String, ElementRestrictions)]]): Seq[(String, ElementRestrictions)] = {
+    val slices =
+      subElementRestrictions
+        .reverse //Order of slice definitions are important, so we start from the parent
+        .flatMap(rm => rm.filter(i => i._2.sliceName.isDefined && !i._1.contains('.'))) // Slice should be on this element not childs
+        .map(s => s._2.sliceName.get -> s._2)
+
+    //Merge slice definitions that are profiled in child profiles
+    slices.foldRight[Seq[(String, ElementRestrictions)]](Nil) {
+      case (s, Nil) => Seq(s)
+      case (s, acc) =>
+        acc.indexWhere(i => i._1 == s._1) match {
+          case -1 =>  s +: acc
+          case i =>
+            (s._1 -> mergeRestrictions(s._2, acc(i)._2)) +: (acc.slice(0, i) ++ acc.slice(i+1, acc.length))
+        }
+    }
+  }
+
+  //
+
+  /**
+   * Merge element restrictions where e1 prioritize (child profile)
+   * @param e1
+   * @param e2
+   * @return
+   */
+  private def mergeRestrictions(e1:ElementRestrictions, e2:ElementRestrictions):ElementRestrictions = {
+    e1.copy(restrictions = e2.restrictions ++ e1.restrictions)
+  }
+
+  /**
+   * Find out all slices and index of profile where they are first defined (0 --> leaf profile) with the definition
+   * @param subElementRestrictions All sub element restrictions
+   * @return  Map of (slice name -> Profile index it is defined first and the definition)
+   */
+  private def findSlicesAndProfileIndex(subElementRestrictions: Seq[Seq[(String, ElementRestrictions)]]): Map[String, (Int, ElementRestrictions)] = {
     subElementRestrictions
-      .reverse //Order of slice definitions are important, so we start from the parent
-      .flatMap(rm => rm.filter(i => i._2.sliceName.isDefined && !i._1.contains('.'))) // Slice should be on this element not childs
-      .map(s => s._2.sliceName.get -> s._2)
+      .zipWithIndex
+      .flatMap {
+        case (profileElemRestrictions, profileIndex) =>
+          profileElemRestrictions
+            .filter(r => r._2.sliceName.isDefined && !r._1.contains('.')) // Slice should be on this element not childs
+            .map(r => r._2.sliceName.get -> (profileIndex -> r._2))
+      }
+      .groupBy(_._1) //Group by slice name
+      .map(g => g._1 -> g._2.maxBy(_._2._1)._2) //Get the earliest definition of this slice
   }
 
   /**
@@ -931,13 +1019,22 @@ class FhirContentValidator(
    * @return
    */
   private def isSubElement(pathPrefix: String, elementPath: String, includeSubsAndSlices: Boolean = true) =
-    pathPrefix == elementPath ||
-      (includeSubsAndSlices && // Either same
-        (
-          elementPath.startsWith(pathPrefix + ".") || // Or a sub element
-            elementPath.startsWith(pathPrefix + ":")
-          )
-        ) // Or a slice
+    pathPrefix == elementPath || // Either same
+      pathPrefix == getBarePath(elementPath) || //Or match with the path by a sub slice
+        (includeSubsAndSlices &&
+          (
+            elementPath.startsWith(pathPrefix + ".") || // Or a sub element
+              elementPath.startsWith(pathPrefix + ":") ||
+                getBarePath(elementPath).startsWith(pathPrefix + ".")
+            )
+          ) // Or a slice
+
+  /**
+   * Get bare element path by eliminating slicing paths e.g. code.coding:SBPcode:code --> code.coding.code
+   * @param elementPath
+   * @return
+   */
+  private def getBarePath(elementPath:String):String = elementPath.split('.').map(_.takeWhile(_!=':')).mkString(".")
 
   /**
    * Filter the subelements under the given slice and normalize the paths
@@ -962,13 +1059,20 @@ class FhirContentValidator(
    * @param parentField         Parent field name
    * @param elementRestrictions Element and sub element restriction chain
    */
-  private def normalizePathsForSubElements(parentField: String, elementRestrictions: Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])], slice:Option[String] = None): Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])] = {
+  private def normalizePathsForSubElements(parentField: String, parentDataType:String, elementRestrictions: Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])], slice:Option[String] = None): Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])] = {
     elementRestrictions
       .map(e => e._1 ->
         e._2
-          .filter(e => e._1.startsWith(parentField + ".")) // Only get child elements
-          .map(e => e._1.replace(parentField + ".", "") -> e._2)
-      ).filter(e => e._1.isDefined || e._2.nonEmpty)
+          .filter(e => isSubRestriction(parentField, parentDataType, e)) // Only get child elements
+          .map(e => {
+            if(parentField.endsWith("[x]") && !e._1.startsWith(parentField + "."))
+              e._1.replace(parentField.dropRight(3) + parentDataType.capitalize + ".", "") -> e._2
+            else
+              e._1.replace(parentField + ".", "") -> e._2
+
+          })
+      )
+      .filter(e => e._1.isDefined || e._2.nonEmpty)
   }
 
 
@@ -979,9 +1083,20 @@ class FhirContentValidator(
    * @param elementRestrictions
    * @return
    */
-  private def evaluateCardinalityConstraints(dataType: String, value: JValue, elementRestrictions: Seq[ElementRestrictions], testArray: Boolean = true): Seq[ConstraintFailure] = {
+  private def evaluateCardinalityAndTypeConstraints(dataType: String, value: JValue, elementRestrictions: Seq[ElementRestrictions], testArray: Boolean = true): Seq[ConstraintFailure] = {
+      evaluateDataTypeConstraint(dataType, value, elementRestrictions) ++
+        evaluateCardinalityConstraints(value, elementRestrictions, testArray)
+  }
+
+  /**
+   * Evaluate cardinality constraints on the element
+   * @param value                 Value provided for the element
+   * @param elementRestrictions   Element restrictions given for the element
+   * @param testArray             Whether to test being array or not
+   * @return
+   */
+  private def evaluateCardinalityConstraints(value: JValue, elementRestrictions: Seq[ElementRestrictions], testArray: Boolean = true): Seq[ConstraintFailure] = {
     Seq(
-      evaluateDataTypeConstraint(dataType, value, elementRestrictions),
       //Evaluate Minimum cardinality restriction if exist
       findFirstFhirRestriction(ConstraintKeys.MIN, elementRestrictions).map(_.evaluate(value, this)).getOrElse(Nil),
       //Evaluate Maximum cardinality restriction if exist
@@ -1004,7 +1119,11 @@ class FhirContentValidator(
   private def evaluateDataTypeConstraint(dataType: String, value: JValue, elementRestrictions: Seq[ElementRestrictions]): Seq[ConstraintFailure] ={
     findFirstFhirRestriction(ConstraintKeys.DATATYPE, elementRestrictions) match {
       case Some(TypeRestriction(edataTypes)) =>
-        if(edataTypes.map(_._1).contains(dataType))
+        val dataTypes = edataTypes.map(_._1)
+        // Check if the expected data types contain the provided data type.
+        // Additionally, allow "string" as a valid data type if "uri" is present among the expected types,
+        // as "uri" can sometimes be represented as a string in certain cases such as deep extensions
+        if(dataTypes.contains(dataType) || (dataTypes.contains(FHIR_DATA_TYPES.URI) && dataType.contentEquals(FHIR_DATA_TYPES.STRING)))
           Nil
         else
           Seq(ConstraintFailure(s"Data type of element $dataType does not match with any expected data type ${edataTypes.map(_._1).mkString(", ")}!"))
@@ -1074,11 +1193,26 @@ class FhirContentValidator(
    * @return
    */
   private def evaluateBindingConstraint(dataType: String, value: JValue, elementRestrictions: Seq[ElementRestrictions]): Seq[ConstraintFailure] = {
-    if (Set(FHIR_DATA_TYPES.CODEABLE_CONCEPT, FHIR_DATA_TYPES.CODING, FHIR_DATA_TYPES.CODE, FHIR_DATA_TYPES.QUANTITY, FHIR_DATA_TYPES.STRING, FHIR_DATA_TYPES.URL).contains(dataType))
-      findFirstFhirRestriction(ConstraintKeys.BINDING, elementRestrictions)
-        .map(_.evaluate(value, this))
+    if (Set(FHIR_DATA_TYPES.CODEABLE_CONCEPT, FHIR_DATA_TYPES.CODING, FHIR_DATA_TYPES.CODE, FHIR_DATA_TYPES.QUANTITY, FHIR_DATA_TYPES.STRING, FHIR_DATA_TYPES.URL).contains(dataType)) {
+      val bindingRestrictions = getAllRestrictions(ConstraintKeys.BINDING, elementRestrictions).map(_.asInstanceOf[CodeBindingRestriction])
+      bindingRestrictions
+        .headOption
+        .filterNot(_.strength == "example") // Do not evaluate example restrictions
+        .map(br =>
+          br.valueSetUrl match {
+            //If the newest profile just change the binding strength, find the value set defined in hieararchy
+            case "$parent" =>
+              bindingRestrictions
+                .find(_.valueSetUrl!="$parent")
+                .map(baseBr => br.copy(valueSetUrl = baseBr.valueSetUrl, version = baseBr.version))
+                .map(_.evaluate(value, this))
+                .getOrElse(Nil)
+            case vs =>
+              br.evaluate(value, this)
+          }
+        )
         .getOrElse(Nil)
-    else
+    } else
       Nil
   }
 
@@ -1090,7 +1224,7 @@ class FhirContentValidator(
    * @return
    */
   private def evaluateReferenceConstraint(dataType: String, value: JValue, elementRestrictions: Seq[ElementRestrictions]): Seq[ConstraintFailure] = {
-    if (dataType == FHIR_DATA_TYPES.REFERENCE) {
+    if (dataType == FHIR_DATA_TYPES.REFERENCE || dataType == FHIR_DATA_TYPES.CODEABLE_REFERENCE) {
       getAllRestrictions(ConstraintKeys.REFERENCE_TARGET, elementRestrictions) match {
         case Nil => Nil
         case Seq(r) => r.evaluate(value, this)
@@ -1099,6 +1233,7 @@ class FhirContentValidator(
             .map(_.asInstanceOf[ReferenceRestrictions])
             .reduceRight[ReferenceRestrictions]((r1,r2) =>
               ReferenceRestrictions(
+                r1.referenceDataTypes ++ r2.referenceDataTypes,
                 if(r1.targetProfiles.nonEmpty) r1.targetProfiles else r2.targetProfiles,
                 if(r1.versioning.isDefined) r1.versioning else r2.versioning,
                 if(r1.aggregationMode.nonEmpty) r1.aggregationMode else r2.aggregationMode
@@ -1159,7 +1294,7 @@ class FhirContentValidator(
    * @return
    */
   private def getFhirRestriction(restrictionKey: Int, elementRestriction:ElementRestrictions):Option[FhirRestriction] = {
-    elementRestriction.contentReference match {
+    (elementRestriction.contentReference : @unchecked) match {
       //If there is a content reference (e.g. Questionnaire.item.item -> Questionnaire.item) and restriction is not about cardinality, check the referenced element restrictions
       case Some(cr) if(restrictionKey >= 3) =>
         rootProfileChain.reverse.view.flatMap(_.elementRestrictions).find(_._1 == cr)
@@ -1246,27 +1381,35 @@ class FhirContentValidator(
   /**
    * Find a chain of ElementRestrictions and sub element restrictions under that element for a given field in priority order of profiles
    *
-   * @param field               Field name
+   * @param field               Field name e.g. value[x], status, code
+   * @param dataType            FHIR data type resolved
    * @param elementRestrictions All possibly related element restrictions chain
    * @return Element restrictions in order of evaluation
    */
-  private def findElementRestrictionsChain(field: String, elementRestrictions: Seq[Seq[(String, ElementRestrictions)]]): Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])] = {
+  private def findElementRestrictionsChain(field: String, dataType:String, elementRestrictions: Seq[Seq[(String, ElementRestrictions)]]): Seq[(Option[ElementRestrictions], Seq[(String, ElementRestrictions)])] = {
     //Restrictions defined in the Resource profiles are first in that order, Then the data type profile chain (Or root elements in resource profile)
     elementRestrictions
       .map(rr => {
         //find the restriction for the field if exist in each set of element definitions coming from a profile
-        val er = findElementRestriction(field, rr)
+        val er = findElementRestriction(field, dataType, rr)
         //if this refers another element, get the restrictions and sub restrictions from that element
         if(er.exists(_.contentReference.isDefined)){
           val (refEr, refErSubElements) = findWithinRootChain(er.get.contentReference.get)
-          //combine the ca
-          Some(refEr.head
-            .copy(
+          //combine the restrictions
+          Some(
+            refEr.head
+              .copy(
               path = er.head.path,
-              restrictions = refEr.head.restrictions ++ er.head.restrictions)) ->
+              restrictions =
+                refEr.head.restrictions.filter(_._1 > 2) ++ //Get all the other restrictions apart from cardinality from referred element
+                  er.head.restrictions //and append element restrictions
+              )
+          ) -> // Get the sub element definitions
             refErSubElements.map(e => e._1.replace(refEr.head.path, field) -> e._2.copy(path = e._2.path.replace(refEr.head.path, er.head.path)))
-        } else
-          er -> rr.filter(p => p._1.startsWith(field + ".") || p._1.startsWith(field + ":")) //find child definitions in each set of element defs coming from a profile
+        } else {
+          //If this is normal, find the child restrictions
+          er -> rr.filter(p => isSubRestrictionOrSlice(field, dataType, p)) //find child definitions in each set of element defs coming from a profile
+        }
       })
       .filter(e => e._1.isDefined || e._2.nonEmpty)
   }
@@ -1309,7 +1452,7 @@ class FhirContentValidator(
    * @return
    */
   def decapitilize(s: String): String = {
-    s.apply(0).toLower + s.substring(1)
+    s"${s.apply(0).toLower}${s.substring(1)}"
   }
 
   /**
@@ -1321,6 +1464,59 @@ class FhirContentValidator(
    */
   def findElementRestriction(field: String, elementRestrictions: Seq[(String, ElementRestrictions)]): Option[ElementRestrictions] = {
     elementRestrictions.find(_._1 == field).map(_._2)
+  }
+
+  /**
+   *
+   * @param field
+   * @param dataType
+   * @param elementRestrictions
+   * @return
+   */
+  def findElementRestriction(field: String, dataType:String, elementRestrictions: Seq[(String, ElementRestrictions)]): Option[ElementRestrictions] = {
+    if(field.endsWith("[x]")){
+      val fieldName = field.dropRight(3) + dataType.capitalize
+      elementRestrictions.find(r => r._1 == field).toSeq ++ elementRestrictions.find(r =>  r._1 == fieldName).toSeq match {
+        case Nil => None
+        case Seq(single) => Some(single._2)
+        //Merge if there are two restrictions e.g. value[x], valueCodeableConcept
+        case multiple =>
+          Some(multiple.map(_._2).reduce[ElementRestrictions] {
+            case (r1, r2) =>
+              r1
+                .copy(restrictions = r1.restrictions ++ r2.restrictions)
+          })
+      }
+    } else {
+      elementRestrictions.find(_._1 == field).map(_._2)
+    }
+  }
+
+  /**
+   * Check if given restriction is a restriction on sub path for given field
+   * @param field       Field name e.g. value[x], code
+   * @param dataType    Data type resolved for that field
+   * @param restriction Restriction to check
+   * @return
+   */
+  def isSubRestrictionOrSlice(field:String, dataType:String, restriction:(String, ElementRestrictions)):Boolean = {
+    if(field.endsWith("[x]")){
+      val fieldName = field.dropRight(3) + dataType.capitalize
+      (restriction._1.startsWith(field + ".") || restriction._1.startsWith(field + ":")) ||  //Either restriction should be defined on multiple path
+        (restriction._1.startsWith(fieldName + ".") || restriction._1.startsWith(fieldName + ":")) //Or a specific type
+    } else {
+      restriction._1.startsWith(field + ".") || restriction._1.startsWith(field + ":")
+    }
+  }
+
+  def isSubRestriction(field: String, dataType: String, restriction: (String, ElementRestrictions)): Boolean = {
+    if (field.endsWith("[x]")) {
+      val fieldName = field.dropRight(3) + dataType.capitalize
+      restriction._1.startsWith(field + ".") || //Either restriction should be defined on multiple path
+        restriction._1.startsWith(fieldName + ".")  //Or a specific type
+    } else {
+      restriction._1.startsWith(field + ".")
+    }
   }
 }
 
@@ -1335,7 +1531,7 @@ object FhirContentValidator {
   private val TIME_REGEX: Regex = """\A([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?$""".r
   private val OID_REGEX: Regex = """\Aurn:oid:[0-2](\.[1-9]\d*)+$""".r
   private val UUID_REGEX: Regex = """\Aurn:uuid:[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$""".r
-  private val VERSION_REGEX: Regex = """\A[0-9]+(\.[0-9]+)*$""".r
+//  private val VERSION_REGEX: Regex = """\A[0-9]+(\.[0-9]+)*$""".r
 
   /**
    * Construction of the class
@@ -1343,7 +1539,7 @@ object FhirContentValidator {
    * @param profileUrl
    * @return
    */
-  def apply(fhirConfig: FhirConfig, profileUrl: String)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl)
+  def apply(fhirConfig: BaseFhirConfig, profileUrl: String)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl)
 
   /**
    * Constructor with reference resolver
@@ -1352,10 +1548,10 @@ object FhirContentValidator {
    * @param referenceResolver
    * @return
    */
-  def apply(fhirConfig: FhirConfig, profileUrl: String, referenceResolver: IReferenceResolver, resourceValidator:IFhirResourceValidator)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl, Some(referenceResolver), Some(resourceValidator))
+  def apply(fhirConfig: BaseFhirConfig, profileUrl: String, referenceResolver: IReferenceResolver, resourceValidator:IFhirResourceValidator)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl, Some(referenceResolver), Some(resourceValidator))
 
 
-  def apply(fhirConfig: FhirConfig, profileUrl: String, referenceResolver: IReferenceResolver)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl, Some(referenceResolver))
+  def apply(fhirConfig: BaseFhirConfig, profileUrl: String, referenceResolver: IReferenceResolver)(implicit ec:ExecutionContext): FhirContentValidator = new FhirContentValidator(fhirConfig, profileUrl, Some(referenceResolver))
   /**
     * Validate FHIR Primitive Data Types
     *
@@ -1365,15 +1561,15 @@ object FhirContentValidator {
     */
   def validatePrimitive(value: JValue, ptype: String): Boolean = {
     ptype match {
-      case FHIR_DATA_TYPES.STRING => value.extract[String].length > 0 //OK
+      case FHIR_DATA_TYPES.STRING => checkIfNonEmptyString(value)
       case FHIR_DATA_TYPES.INTEGER => value.isInstanceOf[JInt]
-      case FHIR_DATA_TYPES.URI => Try(new URI(value.extract[String])).isSuccess
-      case FHIR_DATA_TYPES.URL =>  value.extract[String].length > 0
+      case FHIR_DATA_TYPES.URI => checkIfNonEmptyString(value)//Try(new URI(value.extract[String])).isSuccess
+      case FHIR_DATA_TYPES.URL =>  checkIfNonEmptyString(value)
         //Try(new URL(value.extract[String])).isSuccess //TODO even FHIR does not conform to this in its StructureDefinition
       case FHIR_DATA_TYPES.CANONICAL => value.extract[String].split('|') match {
         case Array(url) => Try(new URI(url)).isSuccess
         case Array(url, version) =>
-          Try(new URI(url)).isSuccess && VERSION_REGEX.findFirstMatchIn(version).isDefined
+          Try(new URI(url)).isSuccess
         case _ => false
       }
       case FHIR_DATA_TYPES.BOOLEAN => value.isInstanceOf[JBool]
@@ -1391,12 +1587,24 @@ object FhirContentValidator {
       case FHIR_DATA_TYPES.UNSIGNEDINT => value.isInstanceOf[JInt] && value.extract[Int].intValue() >= 0 //"""[0]|([1-9][0-9]*)$""".r.findFirstMatchIn(value.extract[String]).isDefined
       case FHIR_DATA_TYPES.POSITIVEINT => value.isInstanceOf[JInt] && value.extract[Int].intValue() >= 1 //"""+?[1-9][0-9]*$""".r.findFirstMatchIn(value).isDefined
       case FHIR_DATA_TYPES.BASE64BINARY => true
-      case FHIR_DATA_TYPES.MARKDOWN => value.extract[String].length > 0
+      case FHIR_DATA_TYPES.MARKDOWN => checkIfNonEmptyString(value)
       case FHIR_DATA_TYPES.XHTML => true //TODO Check FHIR XHTML restrictions
       case _ => true
     }
   }
 
+  /**
+   * Check if given JValue is non-empty string or not
+   * @param v
+   * @return
+   */
+  def checkIfNonEmptyString(v: JValue): Boolean = {
+    v match {
+      case JString(s) if s.nonEmpty => true
+      case JNull | JNothing => true
+      case _ => false
+    }
+  }
 
 
   /**

@@ -1,43 +1,39 @@
 package io.onfhir.api.endpoint
 
-import java.io.File
-import java.nio.charset.{Charset, StandardCharsets}
-import java.time.temporal.ChronoUnit
-import java.time.{Duration, Instant}
-import java.util.concurrent.TimeUnit
-
-import akka.http.scaladsl.model.StatusCodes._
 import akka.actor.ActorSystem
+import akka.http.scaladsl.model.StatusCodes._
+import akka.http.scaladsl.model._
 import akka.http.scaladsl.model.headers.{Accept, RawHeader}
-import akka.http.scaladsl.model.{ContentType, ContentTypes, DateTime, HttpCharsets, HttpEntity, MediaRange, MediaRanges, MediaTypes}
 import akka.http.scaladsl.testkit.RouteTestTimeout
 import io.onfhir.OnFhirTest
 import io.onfhir.api.Resource
+import io.onfhir.api.model.FHIRMarshallers._
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.config.OnfhirConfig
+import org.json4s.JsonAST.JObject
 import org.junit.runner.RunWith
 import org.specs2.runner.JUnitRunner
-import io.onfhir.api.model.FHIRMarshallers._
-import io.onfhir.util.DateTimeUtil
-import org.json4s.JsonAST.JObject
 
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.{Await, Future}
 import scala.io.Source
 
 @RunWith(classOf[JUnitRunner])
 class FHIRCreateEndpointTest extends OnFhirTest with FHIREndpoint {
-  def actorRefFactory = system
-  implicit def default(implicit system: ActorSystem) = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
+  def actorRefFactory: ActorSystem = system
+  implicit def default(implicit system: ActorSystem): RouteTestTimeout = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
 
   //Test resources
-  val patient =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
-  val patientNotParsable = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-not-parsable.json")).mkString
-  val patientWithoutId = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-without-id.json")).mkString
-  val patientWithMeta = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-with-meta.json")).mkString
+  val patient: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
+  val patientNotParsable: String = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-not-parsable.json")).mkString
+  val patientWithoutId: String = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-without-id.json")).mkString
+  val patientWithMeta: String = Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-with-meta.json")).mkString
 
-  val patientXml =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.xml")).mkString
-  val patientInvalidXml =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-invalid.xml")).mkString
-  val patientNotParsableXml =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-not-parsable.xml")).mkString
+  val patientXml: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.xml")).mkString
+  val patientInvalidXml: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-invalid.xml")).mkString
+  val patientNotParsableXml: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient-not-parsable.xml")).mkString
 
 
   val resourceType = "Patient"
@@ -46,6 +42,10 @@ class FHIRCreateEndpointTest extends OnFhirTest with FHIREndpoint {
   sequential
 
   "FHIR Create Endpoint" should {
+    "wait a bit" in {
+      Await.result(Future.apply(Thread.sleep(5000)), FiniteDuration.apply(6, "seconds"))
+      1 === 1
+    }
     //Create a new resource given in JSON and XML formats
     "create a new resource" in {
       Post("/" + OnfhirConfig.baseUri + "/" + resourceType, HttpEntity(patientWithoutId)) ~> fhirRoute ~> check {

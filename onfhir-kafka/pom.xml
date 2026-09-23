@@ -2,14 +2,17 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <parent>
-        <groupId>io.onfhir</groupId>
-        <artifactId>fhir-repository</artifactId>
-        <version>3.2-SNAPSHOT</version>
-    </parent>
     <modelVersion>4.0.0</modelVersion>
 
-    <artifactId>onfhir-kafka</artifactId>
+    <parent>
+        <groupId>io.onfhir</groupId>
+        <artifactId>fhir-repository_2.13</artifactId>
+        <version>${revision}</version>
+    </parent>
+
+    <artifactId>onfhir-kafka_2.13</artifactId>
+    <name>Module to handle Kafka interactions</name>
+
     <packaging>jar</packaging>
 
     <build>
@@ -36,17 +39,17 @@
         </dependency>
         <dependency>
             <groupId>io.onfhir</groupId>
-            <artifactId>onfhir-common</artifactId>
+            <artifactId>onfhir-common_${scala.binary.version}</artifactId>
         </dependency>
         <dependency>
             <groupId>com.typesafe</groupId>
             <artifactId>config</artifactId>
         </dependency>
+
         <!-- Apache Kafka -->
         <dependency>
             <groupId>org.apache.kafka</groupId>
-            <artifactId>kafka_2.12</artifactId>
-            <version>${kafka.version}</version>
+            <artifactId>kafka_${scala.binary.version}</artifactId>
             <exclusions>
                 <exclusion>
                     <groupId>org.slf4j</groupId>

@@ -1,6 +1,7 @@
 package io.onfhir.path
 
-import io.onfhir.api.validation.IReferenceResolver
+import io.onfhir.api.service.{IFhirIdentityService, IFhirTerminologyService}
+import io.onfhir.api.validation.{IFhirTerminologyValidator, IReferenceResolver}
 
 import scala.collection.mutable
 import scala.util.matching.Regex
@@ -10,11 +11,23 @@ import scala.util.matching.Regex
  * @param _this                 The main context (resource) that FHIR path is evaluated on
  * @param referenceResolver     onFhir reference resolver
  * @param environmentVariables  Other external variables supplied
+ * @param functionLibraries     External function libraries registered with a prefix
+ * @param terminologyService    Terminology service to use for FHIR Path terminology service functions e.g. %terminologies.translate(...)
+ * @param _index                Index of current item to be processed on ($index variable in FHIR Path)
+ * @param _total                Total variable for aggregate ($total)
  */
-class FhirPathEnvironment(
-                           val _this:Seq[FhirPathResult],
-                           val referenceResolver: Option[IReferenceResolver],
-                            val environmentVariables:Map[String, Seq[FhirPathResult]] = Map.empty[String, Seq[FhirPathResult]]) {
+case class FhirPathEnvironment(
+                                val _this:Seq[FhirPathResult],
+                                val referenceResolver: Option[IReferenceResolver],
+                                val environmentVariables:Map[String, Seq[FhirPathResult]] = Map.empty[String, Seq[FhirPathResult]],
+                                val functionLibraries:Map[String, IFhirPathFunctionLibraryFactory] = Map.empty,
+                                val terminologyService:Option[IFhirTerminologyService] = None,
+                                val identityService:Option[IFhirIdentityService] = None,
+                                val terminologyValidator: Option[IFhirTerminologyValidator] = None,
+                                val _index:Int = 0,
+                                val _total:Option[FhirPathResult] = None,
+                                val isContentFhir:Boolean = true
+                         ) {
   val vsPattern:Regex = "'vs-[A-Za-z0-9\\-]+'".r
   val extPattern:Regex = "'ext-[A-Za-z0-9\\-]+'".r
 

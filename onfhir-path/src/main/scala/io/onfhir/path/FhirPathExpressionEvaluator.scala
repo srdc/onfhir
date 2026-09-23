@@ -2,13 +2,13 @@ package io.onfhir.path
 
 import io.onfhir.api.FHIR_COMMON_FIELDS
 import io.onfhir.api.util.FHIRUtil
-import io.onfhir.path.grammar.FhirPathExprParser.{FunctionInvocationContext, InvocationContext, MemberInvocationContext, ThisInvocationContext}
+import io.onfhir.path.grammar.FhirPathExprParser.{FunctionInvocationContext, IndexInvocationContext, InvocationContext, MemberInvocationContext, ThisInvocationContext, TotalInvocationContext}
 import io.onfhir.path.grammar.{FhirPathExprBaseVisitor, FhirPathExprParser}
 import org.json4s._
 
-import collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.language.implicitConversions
-import io.onfhir.config.FhirConfigurationManager.fhirConfig
+import io.onfhir.path.util.FhirPathUtil
 
 /**
   * FHIR Path expression evaluator
@@ -37,18 +37,27 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
       case mi:MemberInvocationContext =>
         val pathOrResourceType = FhirPathLiteralEvaluator.parseIdentifier(mi.identifier().getText)
         //If it is a resource type
-        if(pathOrResourceType.head.isUpper){
+        if(context.isContentFhir && pathOrResourceType.head.isUpper){
           current
             .filter(c => c.isInstanceOf[FhirPathComplex])
             .map(c => c.asInstanceOf[FhirPathComplex])
-            .filter(c => FHIRUtil.extractValueOption[String](c.json, FHIR_COMMON_FIELDS.RESOURCE_TYPE).contains(pathOrResourceType)) //Resource type should match
+            .filter(c =>
+              FHIRUtil.extractValueOption[String](c.json, FHIR_COMMON_FIELDS.RESOURCE_TYPE)
+                .contains(pathOrResourceType)
+            ) //Resource type should match
         } else
           visitMemberInvocation(mi) //Otherwise it is just element path
 
       //Function invocation at root
       case fi:FunctionInvocationContext => visitFunctionInvocation(fi)
-
+      //Call to $this
       case t:ThisInvocationContext => current
+      //Call to $total
+      case tic:TotalInvocationContext =>
+        context._total.toSeq
+      //Call to $index
+      case iic:IndexInvocationContext =>
+        Seq(FhirPathNumber(context._index))
     }
   }
 
@@ -91,22 +100,38 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
     *     */
   override def visitMemberInvocation(ctx: FhirPathExprParser.MemberInvocationContext):Seq[FhirPathResult] = {
     //Element path
-    val pathName = FhirPathLiteralEvaluator.parseIdentifier(ctx.identifier().getText) + targetType.getOrElse("") //if there is target type add it e.g. Observation.value as Quantity --> search for valueQuantity
+    var pathName = FhirPathLiteralEvaluator.parseIdentifier(ctx.identifier().getText) + targetType.getOrElse("") //if there is target type add it e.g. Observation.value as Quantity --> search for valueQuantity
 
     //Execute the path and return
     current
       .filter(_.isInstanceOf[FhirPathComplex]) //Only get the complex objects
       .flatMap(r => {
-        FhirPathValueTransformer.transform(r.asInstanceOf[FhirPathComplex].json \ pathName) match { //Execute JSON path for each element
+        // Check if the current field is a complex type
+        val jsonValue = r.asInstanceOf[FhirPathComplex].json \ pathName
+        val isComplex: Boolean = jsonValue match {
+          case _: JObject => true         // Complex type
+          case _: JArray  => true         // Consider arrays as complex types
+          case _          => false        // Any primitive type (e.g., JString, JNumber, JBool)
+        }
+        if (!isComplex) {
+          // If the current field is not complex (i.e., it's a primitive type), check if the next token is an "extension"
+          if (isNextTokenExtension(ctx)) {
+            // If the next token is "extension", modify the path name to access the corresponding "_<field>" element
+            // This is necessary because FHIR stores extensions for primitive fields under a separate path prefixed with "_"
+            pathName = s"_$pathName"
+          }
+        }
+
+        FhirPathValueTransformer.transform(r.asInstanceOf[FhirPathComplex].json \ pathName, context.isContentFhir) match { //Execute JSON path for each element
           //The field can be a multi valued so we should check if there is a field starting with the path
-          case Nil if targetType.isEmpty =>
+          case Nil if targetType.isEmpty && context.isContentFhir =>
             r.asInstanceOf[FhirPathComplex].json.obj
               .find(f =>
                   f._1.startsWith(pathName) && //If element name starts with path
                   !f._1.startsWith(pathName+"Value") && //Not include the exception case in elementDefinition e.g. maxValueQuantity
                   f._1.length > pathName.length &&  //If element has longer name
                   f._1.drop(pathName.length).head.isUpper)  //and if element is actually multi type FHIR element e.g. valueQuantity, valueCodeableConcept
-              .map(f => FhirPathValueTransformer.transform(f._2))
+              .map(f => FhirPathValueTransformer.transform(f._2, context.isContentFhir))
               .getOrElse(Nil) //If not found still return nil
           //Oth
           case oth => oth
@@ -167,6 +192,13 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
             case (i1:FhirPathNumber, i2:FhirPathNumber) => i1 + i2
             case (s1:FhirPathString, s2:FhirPathString) => s1 + s2
             case (dt:FhirPathDateTime, quantity: FhirPathQuantity) => dt + quantity
+            case (dt:FhirPathDateTime, complex: FhirPathComplex) =>
+              // try converting it to quantity
+              val quantity: Option[FhirPathQuantity] = complex.toQuantity()
+              if(quantity.isDefined)
+                dt + quantity.get
+              else
+                throw new FhirPathException(s"Invalid additive operation between $dt and $complex !!!")
             case (t:FhirPathTime, quantity: FhirPathQuantity) => t + quantity
             case (a1, a2) => throw new FhirPathException(s"Invalid additive operation between $a1 and $a2 !!!")
           }
@@ -416,10 +448,10 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
   override def visitInvocationExpression(ctx: FhirPathExprParser.InvocationExpressionContext): Seq[FhirPathResult] = {
     ctx.invocation() match {
       case fn:FunctionInvocationContext =>
-          val fname = fn.function().identifier().getText
+          val (fprefix, fname) = FhirPathUtil.getFunctionName(fn.function())
           val parent =
             //If this is a type function 'ofType', evaluate left expression with expected target type
-            if(typeFunctions.contains(fname)){
+            if(fprefix.isEmpty && typeFunctions.contains(fname)){
               val params = Option(fn.function().paramList()).map(_.expression().asScala).getOrElse(Nil)
               if(params.length != 1)
                 throw new FhirPathException(s"Invalid function call $fname, it expects a single parameter which is the FHIR type identifier...")
@@ -445,11 +477,11 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
 
   override def visitFunctionInvocation(ctx: FhirPathExprParser.FunctionInvocationContext): Seq[FhirPathResult] = {
     //Get the function name
-    val fname = ctx.function().identifier().getText()
+    val (fprefix, fname) =  FhirPathUtil.getFunctionName(ctx.function())
     //Get the parameter expressions
-    val paramExpressions = Option(ctx.function().paramList()).map(_.expression().asScala).getOrElse(Nil)
+    val paramExpressions:Seq[FhirPathExprParser.ExpressionContext] = Option(ctx.function().paramList()).map(_.expression().asScala.toSeq).getOrElse(Nil)
     //Evaluate the function
-    new FhirPathFunctionEvaluator(context, current).callFunction(fname, paramExpressions)
+    new FhirPathFunctionEvaluator(context, current).callFunction(fprefix, fname, paramExpressions)
   }
 
   /**
@@ -494,4 +526,37 @@ class FhirPathExpressionEvaluator(context:FhirPathEnvironment, current:Seq[FhirP
     }
   }
 
+  /**
+   * Checks if the next member in the FHIRPath expression chain after the given context
+   * is the "extension" function.
+   *
+   * This function traverses up the parse tree to locate the parent context that contains
+   * the entire expression and checks if the token following the current context is ".extension".
+   *
+   * @param ctx The current `MemberInvocationContext` representing the current member.
+   * @return `true` if the next token in the chain is "extension", `false` otherwise.
+   */
+  private def isNextTokenExtension(ctx: FhirPathExprParser.MemberInvocationContext): Boolean = {
+    // Cache the current context's text to avoid duplicate calls
+    val currentText = ctx.getText
+    // Start with the parent context to traverse the tree
+    var parent = ctx.getParent
+    while (parent != null) {
+      val parentText = parent.getText
+      // Check if the current context's text differs from the parent's text
+      if (!parentText.contentEquals(currentText)) {
+        // Extract the substring after the current context in the parent's text
+        val nextToken = parentText.substring(parentText.indexOf(currentText) + currentText.length)
+        // Check if the next token starts with ".extension"
+        if (nextToken.startsWith(".extension")) {
+          return true
+        }
+        // Return false if the next token is not ".extension"
+        return false
+      }
+      // Move to the next parent in the parse tree
+      parent = parent.getParent
+    }
+    false
+  }
 }

@@ -1,6 +1,6 @@
 package io.onfhir.db
 
-import com.mongodb.connection.ClusterConnectionMode
+
 import io.onfhir.Onfhir
 import io.onfhir.config.OnfhirConfig
 import org.mongodb.scala.bson.collection.immutable.Document
@@ -8,29 +8,30 @@ import org.mongodb.scala.connection.{ClusterSettings, ConnectionPoolSettings}
 import org.mongodb.scala.{ClientSession, MongoClient, MongoClientSettings, MongoCollection, MongoCredential, MongoDatabase, Observable, ReadConcern, ReadPreference, ServerAddress, TransactionOptions, WriteConcern}
 
 import java.util.concurrent.TimeUnit
-import scala.collection.JavaConverters._
-import scala.concurrent.Future
+import scala.jdk.CollectionConverters._
+import scala.concurrent.{ExecutionContextExecutor, Future}
 
 /**
   * MongoDB client object
   */
 object MongoDB {
-  implicit val executionContext = Onfhir.actorSystem.dispatcher
+  implicit val executionContext: ExecutionContextExecutor = Onfhir.actorSystem.dispatcher
 
   private val SYSTEM_INDEXES = "system.indexes"
 
-  if (OnfhirConfig.mongoEmbedded) {
-    // If it is configured to use an embedded Mongo instance
-    val firstHostConfig = OnfhirConfig.mongodbHosts.head.split(':')
-    EmbeddedMongo.start(OnfhirConfig.serverName, firstHostConfig(0), firstHostConfig(1).toInt)
-  }
-
   private val dbHosts = OnfhirConfig.mongodbHosts
 
-  val transactionOptions:TransactionOptions = TransactionOptions.builder()
+  private val writeConcern:WriteConcern = OnfhirConfig.mongoWriteConcern match {
+    case "1" | "2" | "3" => WriteConcern.apply(OnfhirConfig.mongoWriteConcern.toInt)
+    case oth => WriteConcern.apply(oth)
+  }
+
+  val transactionOptions:TransactionOptions =
+    TransactionOptions
+    .builder()
     .readPreference(ReadPreference.primary())
     .readConcern(ReadConcern.LOCAL)
-    .writeConcern(WriteConcern.ACKNOWLEDGED)
+    .writeConcern(writeConcern)
     .build()
 
 
@@ -41,9 +42,10 @@ object MongoDB {
     clientSettingsBuilder = clientSettingsBuilder
       .applicationName("onFhir.io")
       .applyToClusterSettings(b => b.applySettings(
-        ClusterSettings.builder()
+        ClusterSettings
+          .builder()
           .hosts(dbHosts.toList.map(h => new ServerAddress(h)).asJava)
-          .mode(if(dbHosts.length > 1) ClusterConnectionMode.MULTIPLE else ClusterConnectionMode.SINGLE)
+          //.mode(if(dbHosts.length > 1) ClusterConnectionMode.MULTIPLE else ClusterConnectionMode.SINGLE)
           .build()
       ))
 
@@ -136,7 +138,7 @@ object MongoDB {
           .toFuture()
       )
     ).map(docs =>
-      Unit
+      ()
     )
   }
 

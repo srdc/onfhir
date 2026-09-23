@@ -2,12 +2,14 @@ package io.onfhir.authz
 
 
 import io.onfhir.api.FHIR_INTERACTIONS
-import io.onfhir.config.OnfhirConfig
+import io.onfhir.api.parsers.FHIRSearchParameterValueParser
+import io.onfhir.config.{FhirConfigurationManager, OnfhirConfig}
 import io.onfhir.config.FhirConfigurationManager.fhirConfig
 /**
   * Created by tuncay on 2/27/2017.
   */
 class SmartAuthorizer extends IAuthorizer {
+  val fhirSearchParameterValueParser = new FHIRSearchParameterValueParser(FhirConfigurationManager.fhirConfig)
   final val PERMISSION_TYPE_PATIENT = "patient"
   final val PERMISSION_TYPE_USER = "user"
   final val PERMISSION_TYPE_CONFIDENTIALITY = "conf"
@@ -81,7 +83,7 @@ class SmartAuthorizer extends IAuthorizer {
             else if(resourceRestrictions.forall(_._2 == "*"))
               AuthzResult.success()
             else
-              AuthzResult.filtering(resourceType.get, resourceRestrictions.filterNot(_._2 == "*"))
+              AuthzResult.filtering(resourceType.get, resourceRestrictions.filterNot(_._2 == "*"), fhirSearchParameterValueParser)
         }
       }
     }
@@ -170,18 +172,25 @@ class SmartAuthorizer extends IAuthorizer {
     */
   private def resolveTargetAccessRight(scopes:Seq[WGHeartScope], resourceType:String, fhirInteraction:String):(Option[WGHeartScope], Option[WGHeartScope]) = {
     //Group the scopes according to the type
-    val groupedScopes = scopes.groupBy[String](_.ptype)
+    val groupedScopes =
+      scopes
+        .groupBy[String](_.ptype)
 
     //Extract User or patient scope if exists
     val mainScope =
       //If there is a related patient scope, that we can resolve from Patient compartment (Patient compartment should be enabled in orde to use patient scopes)
-      if(groupedScopes.get(PERMISSION_TYPE_PATIENT)
-        .exists(_.exists(s => isAuthorizedForInteraction(s, fhirInteraction))) && fhirConfig.compartmentRelations.get("Patient").exists(_.isDefinedAt(resourceType))){
+      if(
+          groupedScopes.get(PERMISSION_TYPE_PATIENT)
+            .exists(_.exists(s => isAuthorizedForInteraction(s, fhirInteraction))) &&
+          fhirConfig.compartmentRelations.get("Patient").exists(_.isDefinedAt(resourceType))){
         Some(groupedScopes(PERMISSION_TYPE_PATIENT).fold(WGHeartScope(PERMISSION_TYPE_PATIENT, resourceType, read=false, write=false))((s1, s2) => WGHeartScope(PERMISSION_TYPE_PATIENT, resourceType, s1.read || s2.read, s1.write || s2.write, s1.operations ++ s2.operations)))
       }
       // Otherwise search if there is a related user scope, that we can resolve from Practitioner or RelatedPerson compartments
       // IMPORTANT We loosen this dependency to Practitioner or Related Person compartment
-      else if(groupedScopes.get(PERMISSION_TYPE_USER).exists(_.exists(s => isAuthorizedForInteraction(s, fhirInteraction))) /*&& fhirConfig.compartmentRelations.filter(c => c._1 == "Practitioner" || c._1 == "RelatedPerson").exists(_._2.isDefinedAt(resourceType))*/){
+      else if(
+        groupedScopes.get(PERMISSION_TYPE_USER)
+          .exists(_.exists(s => isAuthorizedForInteraction(s, fhirInteraction)))
+      /*&& fhirConfig.compartmentRelations.filter(c => c._1 == "Practitioner" || c._1 == "RelatedPerson").exists(_._2.isDefinedAt(resourceType))*/){
         Some(groupedScopes(PERMISSION_TYPE_USER).fold(WGHeartScope(PERMISSION_TYPE_USER, resourceType, read=false, write=false))((s1, s2) => WGHeartScope(PERMISSION_TYPE_USER, resourceType, s1.read || s2.read, s1.write || s2.write, s1.operations ++ s2.operations)))
       } else
         None

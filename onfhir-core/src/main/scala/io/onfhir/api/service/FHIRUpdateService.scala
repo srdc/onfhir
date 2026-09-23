@@ -4,13 +4,12 @@ import akka.http.scaladsl.model.headers.`If-Match`
 import akka.http.scaladsl.model.{StatusCodes, Uri}
 import io.onfhir.api._
 import io.onfhir.api.model.{FHIRRequest, FHIRResponse, OutcomeIssue, Parameter}
-import io.onfhir.api.parsers.FHIRSearchParameterValueParser
+import io.onfhir.config.FhirConfigurationManager.fhirConfig
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.validation.FHIRApiValidator
 import io.onfhir.authz.AuthzContext
-import io.onfhir.config.FhirConfigurationManager.fhirValidator
 import io.onfhir.db.{ResourceManager, TransactionSession}
-import io.onfhir.exception.{BadRequestException, PreconditionFailedException}
+import io.onfhir.exception.{BadRequestException, ConflictException, PreconditionFailedException}
 
 import scala.concurrent.Future
 import scala.util.Try
@@ -26,7 +25,7 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
        if(fhirRequest.resourceId.isDefined)
         validateUpdateInteraction(fhirRequest.resource.get, fhirRequest.resourceType.get, fhirRequest.resourceId.get, fhirRequest.ifMatch)
        else {
-         fhirRequest.addParsedQueryParams(FHIRSearchParameterValueParser.parseSearchParameters(fhirRequest.resourceType.get, fhirRequest.queryParams, None))
+         fhirRequest.addParsedQueryParams(fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(fhirRequest.resourceType.get, fhirRequest.queryParams, None))
          validateConditionalUpdateInteraction(fhirRequest.resource.get, fhirRequest.resourceType.get, fhirRequest.getParsedQueryParams(), fhirRequest.prefer)
        }
 
@@ -66,7 +65,7 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
     //1.4) Check if only versioned update is supported, then ifMatch should exist
     FHIRApiValidator.validateVersionedUpdate(_type, ifmatch)
     //1.5) Validate the conformance of resource
-    fhirValidator.validateResource(resource, _type).map(_ => Unit)
+    fhirConfigurationManager.fhirValidator.validateResource(resource, _type).map(_ => ())
   }
 
 
@@ -85,7 +84,7 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
     //1.3) Check the resource type consistency
     FHIRApiValidator.validateResourceType(resource, _type)
     //1.4) Validate the conformance of resource
-    fhirValidator.validateResource(resource, _type).map(_ => Unit)
+    fhirConfigurationManager.fhirValidator.validateResource(resource, _type).map(_ => ())
   }
 
   /**
@@ -107,7 +106,7 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
     logger.debug(s"Requesting conditional 'update' for ${_type}...")
 
     //1) Search with given condition update parameters (we need only id and other extra elements
-    ResourceManager.queryResources(_type, searchParameters, count=1).flatMap {
+    fhirConfigurationManager.resourceManager.queryResources(_type, searchParameters, count=1).flatMap {
       //If there is no match
       case (0, _) =>
         //First check if there is a supplied resource id
@@ -118,7 +117,7 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
           //Case: No matches, id provided
           case Some(rid) =>
             //we should check if this resource is deleted already or not
-            ResourceManager.getResource(_type, rid).flatMap {
+            fhirConfigurationManager.resourceManager.getResource(_type, rid).flatMap {
               //If there is no such resource, just create the resource
               case None =>
                 performUpdate(resource, _type, Some(rid), prefer, testUpdate)
@@ -127,17 +126,17 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
                 if(FHIRUtil.isDeleted(foundResource)) {
                   val oldVersion = FHIRUtil.extractVersionFromResource(foundResource)
                   performUpdate(resource, _type, Some(rid), prefer, testUpdate, Some(oldVersion -> foundResource), wasDeleted = true)
-                }else { //Otherwise it is problematic
-                  logger.debug("Supplied resource id matches another FHIR resource which does not satisfy the given query!")
-                  throw new BadRequestException(Seq(
+                } else { //Otherwise it is problematic
+                  logger.debug("Resource already exists with given id but does not satisfy the given query!")
+                  throw new ConflictException(
                     OutcomeIssue(
                       FHIRResponse.SEVERITY_CODES.ERROR,
                       FHIRResponse.OUTCOME_CODES.INVALID,
                       None,
-                      Some(s"Supplied resource id matches another FHIR resource which does not satisfy the given query!"),
+                      Some(s"Resource already exists with given id but does not satisfy the given queryy!"),
                       Nil
                     )
-                  ))
+                  )
                 }
             }
         }
@@ -188,20 +187,24 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
   def updateResource(resource: Resource, _type:String, _id:String, ifMatch:Option[`If-Match`], prefer:Option[String], testUpdate:Boolean = false) : Future[FHIRResponse] = {
     logger.debug(s"requesting 'update' for ${_type} with ${_id}...")
 
-    //1) check if resource already exists
-    ResourceManager.getResource(_type, _id) flatMap {
-      case None =>
+    if(fhirConfig.isResourceTypeVersioned(_type)) {
+      //1) check if resource already exists
+      fhirConfigurationManager.resourceManager.getResource(_type, _id) flatMap {
+        case None =>
 
-        //1.a) Check if user requested a version aware update
-        FHIRApiValidator.validateIfMatch(ifMatch, 0L)
-        performUpdate(resource, _type, Some(_id), prefer, testUpdate)
-      case Some(foundResource) =>
-        val oldVersion = FHIRUtil.extractVersionFromResource(foundResource)
-        val wasDeleted = FHIRUtil.isDeleted(foundResource)
-        //1.b) Check if user requested a version aware update
-        FHIRApiValidator.validateIfMatch(ifMatch, oldVersion)
-        //Perform update
-        performUpdate(resource, _type, Some(_id), prefer, testUpdate, Some(oldVersion -> foundResource), wasDeleted)
+          //1.a) Check if user requested a version aware update
+          FHIRApiValidator.validateIfMatch(ifMatch, 0L)
+          performUpdate(resource, _type, Some(_id), prefer, testUpdate)
+        case Some(foundResource) =>
+          val oldVersion = FHIRUtil.extractVersionFromResource(foundResource)
+          val wasDeleted = FHIRUtil.isDeleted(foundResource)
+          //1.b) Check if user requested a version aware update
+          FHIRApiValidator.validateIfMatch(ifMatch, oldVersion)
+          //Perform update
+          performUpdate(resource, _type, Some(_id), prefer, testUpdate, Some(oldVersion -> foundResource), wasDeleted)
+      }
+    } else {
+      performUpsert(resource, _type, Some(_id), prefer, testUpdate)
     }
   }
 
@@ -224,14 +227,14 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
         case None =>
           FHIRApiValidator.validateUpdateCreate(rtype)
           logger.debug("creating a new document in database as it does not exist")
-          ResourceManager.createResource(rtype, resourceIn, rid, withUpdate = true)(transactionSession).map {
+          fhirConfigurationManager.resourceManager.createResource(rtype, resourceIn, rid, withUpdate = true)(transactionSession).map {
             case (newId, newVersion, lastModified, createdResource) =>
               FHIRResponse(
                 StatusCodes.Created ,
                 FHIRUtil.getResourceContentByPreference(createdResource, prefer), //HTTP Body
                 Some(Uri(FHIRUtil.resourceLocationWithVersion(rtype, newId, newVersion))), //HTTP Location header
                 Some(lastModified), //HTTP Last-Modified header
-                Some(newVersion) //HTTP ETag header
+                Some(""+newVersion) //HTTP ETag header
               )
           }
         case Some(ov) =>
@@ -240,16 +243,39 @@ class FHIRUpdateService(transactionSession: Option[TransactionSession] = None) e
             FHIRApiValidator.validateUpdateCreate(rtype)
           logger.debug("updating (creating a new version) document in database as it already exists")
           //Update the resource
-          ResourceManager.updateResource(rtype, rid.get, resourceIn, ov, wasDeleted)(transactionSession).map {
+          fhirConfigurationManager.resourceManager.updateResource(rtype, rid.get, resourceIn, ov, wasDeleted)(transactionSession).map {
             case (newVersion, lastModified, updatedResource) =>
               FHIRResponse(
                 if(ov._1 > 0 && !wasDeleted) StatusCodes.OK else StatusCodes.Created,
                 FHIRUtil.getResourceContentByPreference(updatedResource, prefer), //HTTP Body
                 Some(Uri(FHIRUtil.resourceLocationWithVersion(rtype, rid.get, newVersion))), //HTTP Location header
                 Some(lastModified), //HTTP Last-Modified header
-                Some(newVersion) //HTTP ETag header
+                Some(""+newVersion) //HTTP ETag header
               )
           }
+      }
+    } else Future(FHIRResponse(StatusCodes.OK))
+  }
+
+  /**
+   * For no-versioning resource types upser the new resource
+   * @param resource    Updated content for FHIR resource
+   * @param rtype       Resource type
+   * @param rid         Resource id
+   * @param testUpdate  If this is a test
+   * @return
+   */
+  def performUpsert(resource:Resource, rtype:String, rid:Option[String], prefer:Option[String], testUpdate:Boolean = false):Future[FHIRResponse] = {
+    if (!testUpdate) {
+      fhirConfigurationManager.resourceManager.upsertResource(rtype, rid.get, resource)(transactionSession).map {
+        case (lastModified, updatedResource) =>
+          FHIRResponse(
+            StatusCodes.OK,
+            FHIRUtil.getResourceContentByPreference(updatedResource, prefer), //HTTP Body
+            Some(Uri(FHIRUtil.resourceLocation(rtype, rid.get))), //HTTP Location header
+            Some(lastModified), //HTTP Last-Modified header
+            None //HTTP ETag header
+          )
       }
     } else Future(FHIRResponse(StatusCodes.OK))
   }
