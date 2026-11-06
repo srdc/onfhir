@@ -1,14 +1,13 @@
 package io.onfhir.server
 
 import akka.http.scaladsl.model.StatusCodes
-import akka.http.scaladsl.model.headers.{HttpChallenge, `WWW-Authenticate`}
 import akka.http.scaladsl.server.Directives._
 import akka.http.scaladsl.server._
 import com.fasterxml.jackson.core.JsonParseException
 import com.fasterxml.jackson.databind.JsonMappingException
 import io.onfhir.api.model.{FHIRRequest, FHIRResponse, OutcomeIssue}
 import io.onfhir.api.model.FHIRMarshallers._
-import io.onfhir.exception.AuthorizationFailedRejection
+import io.onfhir.exception.{AuthorizationFailedRejection, TransientRejection}
 
 import scala.language.implicitConversions
 import scala.xml.{SAXException, SAXParseException}
@@ -53,17 +52,20 @@ object FHIRRejectionHandler {
         )
       // Authorization Failed Rejection
       case AuthorizationFailedRejection(authzResponse) =>
-          FHIRResponse.authorizationErrorResponse(
-            Seq(OutcomeIssue(
+          AuthorizationErrorResponseBuilder.response(authzResponse)
+      case TransientRejection(msg, t) =>
+        FHIRResponse.errorResponse(
+          StatusCodes.InternalServerError,
+          Seq(
+            OutcomeIssue(
               FHIRResponse.SEVERITY_CODES.ERROR,
-              FHIRResponse.OUTCOME_CODES.SECURITY,
+              FHIRResponse.OUTCOME_CODES.TRANSIENT,
               None,
-              Some(s"Error: ${authzResponse.errorCode.get}; ${authzResponse.errorDesc.get}"),
-              Seq("Header: Authorization")
-            )),
-            Some(`WWW-Authenticate`.apply(HttpChallenge.apply("Bearer", "fhir", Map("error" -> authzResponse.errorCode.get, "error_description" -> authzResponse.errorDesc.get))))
+              Some(msg + " " + t.getMessage),
+              Nil
+            )
           )
-
+        )
       //Rejections due to exceptions in Request parsing
       case MalformedRequestContentRejection(message, cause)  =>
           cause match {

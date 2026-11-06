@@ -6,6 +6,7 @@ import akka.http.scaladsl.model.headers.{`If-Match`, `If-Modified-Since`, `If-No
 import io.onfhir.api.Resource
 import io.onfhir.api._
 import io.onfhir.api.parsers.BundleRequestParser
+import io.onfhir.api.util.FHIRUtil
 import io.onfhir.util.JsonFormatter
 import io.onfhir.util.JsonFormatter.formats
 
@@ -50,7 +51,7 @@ case class FHIRRequest(
                         var xForwardedHost:Option[`X-Forwarded-Host`] = None,
                         var xIntermediary:Option[String] = None,
                         //Other contextual params
-                        var contentType: Option[ContentType.WithCharset] = None,
+                        var contentType: Option[ContentType] = None,
                         var isIdGenerated:Boolean = true, //If we generate the id of request or is it come from the Bundle request
                         var requestTime:Instant = Instant.now(), //Time when request is constructed
                         var response:Option[FHIRResponse] = None, // FHIR response to the request
@@ -61,11 +62,44 @@ case class FHIRRequest(
                       ) extends InternalEntity {
   // Parsed query parameters for the resource type
   private var parsedQueryParams:Either[List[Parameter], Map[String, List[Parameter]]] = Left(List.empty)
+  //For all instance level interactions, the resolved FHIR resource in the execution logic
+  //e.g. for FHIR update, the previous resource content
+  private var resolvedTargetResource:Option[Resource] = None
+  //For resource types like Binary, this provides the resource that is resolved from securityContext to be used in authorization decisions e.g. Binary.securityContext
+  private var resolvedSecurityContext:Option[Resource] = None
+  /**
+   * Return the target resolved resource for instance level interactions
+   * @return
+   */
+  def getResolvedTargetResource:Option[Resource] = resolvedTargetResource
 
+  /**
+   * Return the resource to be used as security context for authorization for instance level interactions
+   * @return
+   */
+  def getResolvedSecurityContext:Option[Resource] = resolvedSecurityContext.orElse(resolvedTargetResource)
+  /**
+   * Set target resolved resource //e.g. for FHIR update, the previous resource content
+   * @param resource Target resolved resource
+   */
+  def setResolvedTargetResource(resource:Resource, securityContext:Option[Resource]):Unit = {
+    resolvedTargetResource = Some(resource)
+    resolvedSecurityContext = securityContext
+  }
+
+  /**
+   * Populate with parsed query parameters
+   * @param params  Parsed parameters
+   */
   def addParsedQueryParams(params:List[Parameter]):Unit = {
     parsedQueryParams = Left(parsedQueryParams.left.getOrElse(List.empty[Parameter]) ++ params)
   }
 
+  /**
+   * Populate with parsed query parameters for given resource type (for system level search)
+   * @param rtype     FHIR resource type
+   * @param params    Parsed parameters
+   */
   def addParsedQueryParams(rtype:String, params:List[Parameter]):Unit = {
     val tempMap =
       parsedQueryParams
@@ -82,11 +116,23 @@ case class FHIRRequest(
     )
   }
 
+  /**
+   * Get populated parsed parameters for normal interactions
+   * @return
+   */
   def getParsedQueryParams():List[Parameter] = parsedQueryParams.left.getOrElse(List.empty[Parameter])
 
+  /**
+   * Get populated parsed parameters for system level search
+   * @return
+   */
   def getAllParsedQueryParams():Map[String, List[Parameter]] = parsedQueryParams.swap.left.getOrElse(Map.empty[String, List[Parameter]])
 
-  //Set id for the request externally
+  /**
+   * Set id for the request externally
+   * @param id Request identifier
+   * @return
+   */
   def setId(id:Option[String]):FHIRRequest = {
     if(id.isDefined) {
       this.id = id.get
@@ -95,7 +141,10 @@ case class FHIRRequest(
     this
   }
 
-  //Set FHIR response to this request
+  /**
+   * Set FHIR response to this request
+   * @param resp FHIR response
+   */
   def setResponse(resp:FHIRResponse): Unit ={
     response = Some(resp)
     responseTime = Some(Instant.now())
@@ -303,5 +352,18 @@ case class FHIRRequest(
 
     attributes.map(a => s"${a._1}: ${a._2}").mkString(", ")
   }
+
+  /**
+   * Get level of interaction
+   * @return
+   */
+  def levelOfInteraction =
+    resourceType match {
+      case Some(_) => resourceId match {
+        case Some(_) => "instance"
+        case None => "type"
+      }
+      case None => "system"
+    }
 }
 

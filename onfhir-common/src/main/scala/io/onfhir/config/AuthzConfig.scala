@@ -99,6 +99,10 @@ class AuthzConfig(authzConfig:Config) {
       .asScala
       .map(e => e.getKey -> e.getValue.unwrapped().toString)
       .toMap
+
+  // Whether we apply strict compartment authorization
+  lazy val strictCompartmentAuthorizationEnforcement:Boolean = Try(authzConfig.getBoolean("enforcement.strict-compartment-authorization")).toOption.getOrElse(true)
+
   /**
     * Resulting Runtime configurations
     */
@@ -122,4 +126,6 @@ class AuthzConfig(authzConfig:Config) {
     * @return
     */
   def isSecure():Boolean = ! authorizationMethod.equals(AUTHZ_METHOD_NONE)
+
+  def getConfig(path:String):Option[Config] = Try(authzConfig.getConfig(path)).toOption
 }

@@ -86,6 +86,8 @@
         <module>onfhir-client</module>
         <module>onfhir-expression</module>
         <module>onfhir-r4</module>
+        <module>onfhir-template-engine</module>
+        <module>onfhir-query</module>
     </modules>
 
     <properties>
@@ -95,7 +97,7 @@
 
         <!-- This is a special placeholder to manage the version from a single property throughout the parent and child modules. No other property name can be used. -->
         <!-- https://maven.apache.org/maven-ci-friendly.html -->
-        <revision>3.4-SNAPSHOT</revision>
+        <revision>3.4.1-SNAPSHOT</revision>
 
         <!-- plugin versions -->
         <scala.maven.plugin.version>4.8.1</scala.maven.plugin.version>
@@ -417,6 +419,16 @@
             <dependency>
                 <groupId>io.onfhir</groupId>
                 <artifactId>onfhir-client_${scala.binary.version}</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.onfhir</groupId>
+                <artifactId>onfhir-expression_${scala.binary.version}</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.onfhir</groupId>
+                <artifactId>onfhir-query_${scala.binary.version}</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

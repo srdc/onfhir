@@ -1,5 +1,6 @@
 package io.onfhir.config
 
+import akka.http.scaladsl.model.MediaType
 import io.onfhir.api.FHIR_FOUNDATION_RESOURCES._
 import io.onfhir.api._
 import io.onfhir.api.util.FHIRUtil
@@ -30,10 +31,10 @@ abstract class BaseFhirServerConfigurator extends BaseFhirConfigurator with IFhi
   /**
    * Initialize the platform by preparing a FHIR configuration from the given FHIR Foundation resources and base standard
    * @param configReader          Reader for configuration files
-   * @param fhirOperationImplms   FHIR Operation implementations (URL -> Classpath)
+   * @param fhirOperationsImplemented   URLs of FHIR Operation implementations that an implementation is provided
    * @return
    */
-  override def initializeServerPlatform(configReader: IFhirConfigReader, fhirOperationImplms:Map[String, String]):FhirServerConfig = {
+  override def initializeServerPlatform(configReader: IFhirConfigReader, fhirOperationsImplemented:Set[String]):FhirServerConfig = {
     logger.info("Reading base FHIR foundation resources (base standard) to start configuration of onFhir server ...")
     //Read base resource profiles defined in the standard
     val baseResourceProfileResources = configReader.readStandardBundleFile(PROFILES_RESOURCES_BUNDLE_FILE_NAME, Set(FHIR_STRUCTURE_DEFINITION))
@@ -139,7 +140,7 @@ abstract class BaseFhirServerConfigurator extends BaseFhirConfigurator with IFhi
     fhirConfig = validateAndConfigureSearchParameters(fhirConfig, conformance, searchParameters, baseSearchParameters)
 
     logger.info("Configuring supported FHIR operations ...")
-    fhirConfig = validateAndConfigureOperations(fhirConfig, conformance, operationDefs, baseOperationDefinitions, fhirOperationImplms)
+    fhirConfig = validateAndConfigureOperations(fhirConfig, conformance, operationDefs, baseOperationDefinitions, fhirOperationsImplemented)
 
     logger.info("Configuring supported FHIR compartments ...")
     fhirConfig = validateAndConfigureCompartments(fhirConfig, conformance, compartments, baseCompartmentDefinitions)
@@ -171,6 +172,22 @@ abstract class BaseFhirServerConfigurator extends BaseFhirConfigurator with IFhi
     fhirConfig.FHIR_XML_MEDIA_TYPES = if(conformance.formats.intersect(FHIR_FORMATS.XML).nonEmpty) FHIR_XML_MEDIA_TYPES(majorFhirVersion) else Nil
 
     fhirConfig.FHIR_FORMAT_MIME_TYPE_MAP = FHIR_FORMAT_MIME_TYPE_MAP
+    //Set allowed media types for FHIR Binary resources
+    fhirConfig.FHIR_ALLOWED_BINARY_TYPES =
+      if(fhirConfig.resourceConfigurations.contains("Binary"))
+        OnfhirConfig
+          .fhirBinaryAllowedMimeTypes
+          .map(mimeType =>
+            MediaType.parse(mimeType).map {
+              case binary if binary.binary => binary.asInstanceOf[MediaType.Binary]
+              case _ => throw new InitializationException(s"The mime-type $mimeType given for allowed mime types for FHIR Binary resources is not a valid binary type!")
+            }
+            .getOrElse(
+              throw new InitializationException(s"The mime-type $mimeType given for allowed mime types for FHIR Binary resources is not valid!")
+            )
+          )
+      else
+        Nil
 
     //Check patch formats
     val unsupportedPatchFormats = conformance.patchFormats.diff(FHIR_FORMATS.JSON_PATCH ++ FHIR_FORMATS.JSON ++ FHIR_FORMATS.XML)
@@ -410,34 +427,30 @@ abstract class BaseFhirServerConfigurator extends BaseFhirConfigurator with IFhi
    * @param conformance               Conformance configurations
    * @param operationDefs             OperationDefinitions given in configuration
    * @param baseOperationDefinitions  Base OperationDefinitions given in standard bundle
+   * @param fhirOperationsImplemented URLs of FHIR Operations that implementation is provided
    * @return
    */
-  protected def validateAndConfigureOperations(fhirConfig: FhirServerConfig, conformance:FHIRCapabilityStatement, operationDefs:Map[String, OperationConf], baseOperationDefinitions:Map[String, OperationConf], fhirOperationImplms:Map[String, String]): FhirServerConfig = {
+  protected def validateAndConfigureOperations(fhirConfig: FhirServerConfig,
+                                               conformance:FHIRCapabilityStatement,
+                                               operationDefs:Map[String, OperationConf],
+                                               baseOperationDefinitions:Map[String, OperationConf],
+                                               fhirOperationsImplemented:Set[String]): FhirServerConfig = {
     //Check if all operations mentioned in Conformance are given in operation definition configurations
     val operationDefinitionsNotGiven = conformance.operationDefUrls.diff(operationDefs.keySet ++ baseOperationDefinitions.keySet)
     if(operationDefinitionsNotGiven.nonEmpty)
       throw new InitializationException(s"Missing OperationDefinition in operation definition configurations for the operation definitions (${operationDefinitionsNotGiven.mkString(",")}) declared in CapabilityStatement (CapabilityStatement.rest.resource.operation | CapabilityStatement.rest.operation)! ")
 
-    val operationImplementationsNotExist = conformance.operationDefUrls.diff(fhirOperationImplms.keySet)
+    val operationImplementationsNotExist = conformance.operationDefUrls.diff(fhirOperationsImplemented ++ baseOperationDefinitions.keySet)
     if(operationImplementationsNotExist.nonEmpty)
       throw new InitializationException(s"Missing implementations for FHIR operations ${operationImplementationsNotExist.mkString(",")}! Please provide class path of the implementation for each FHIR operation declared in CapabilityStatement.")
 
-    val operationsWithInvalidClassPaths =
-      fhirOperationImplms
-        .view
-        .filterKeys(conformance.operationDefUrls.contains)
-        .filter(opImpl => FHIRUtil.loadFhirOperationClass(opImpl._2).isEmpty)
-
-     if(operationsWithInvalidClassPaths.nonEmpty)
-       throw new InitializationException(s"Invalid class paths ${operationsWithInvalidClassPaths.values.mkString(",")} for FHIR operation implementations!")
-
     fhirConfig.supportedOperations =
-      conformance.operationDefUrls.map(opDefUrl => {
-        val opDef = operationDefs.getOrElse(opDefUrl, baseOperationDefinitions.apply(opDefUrl))
-        opDef.classPath = fhirOperationImplms(opDefUrl)
-        opDef
-      }).toSeq
-
+      conformance
+        .operationDefUrls
+        .map(opDefUrl =>
+          operationDefs.getOrElse(opDefUrl, baseOperationDefinitions.apply(opDefUrl))
+        )
+        .toSeq
     fhirConfig
   }
 
