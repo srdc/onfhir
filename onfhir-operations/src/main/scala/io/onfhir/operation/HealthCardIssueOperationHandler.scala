@@ -6,11 +6,9 @@ import com.nimbusds.jose.jwk.{Curve, ECKey}
 import com.nimbusds.jose.{JWSAlgorithm, JWSHeader, JWSObject, Payload}
 import io.onfhir.api.Resource
 import io.onfhir.api.model.{FHIRMultiOperationParam, FHIROperationRequest, FHIROperationResponse, FHIRResponse, FHIRSimpleOperationParam, OutcomeIssue}
-import io.onfhir.api.parsers.FHIRSearchParameterValueParser
 import io.onfhir.api.service.FHIROperationHandlerService
 import io.onfhir.api.util.FHIRUtil
-import io.onfhir.config.{FhirConfigurationManager, OnfhirConfig}
-import io.onfhir.db.ResourceManager
+import io.onfhir.config.{IFhirConfigurationManager, OnfhirConfig}
 import io.onfhir.exception.{BadRequestException, InternalServerException}
 import io.onfhir.util.JsonFormatter._
 import org.json4s.JsonDSL._
@@ -27,7 +25,7 @@ import scala.util.Try
  * SMART Health Cards $health-cards-issue operation (POST [base]/Patient/[id]/$health-cards-issue)
  * See https://spec.smarthealth.cards and http://hl7.org/fhir/uv/smart-health-cards-and-links
  */
-class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
+class HealthCardIssueOperationHandler(fhirConfigurationManager: IFhirConfigurationManager) extends FHIROperationHandlerService(fhirConfigurationManager) {
 
   private val logger: Logger = LoggerFactory.getLogger(this.getClass)
 
@@ -118,7 +116,7 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
   private def issueHealthCard(bundle: Resource): String = {
     if (!issuerUrl.startsWith("https://"))
       logger.warn(s"SMART Health Card issuer '$issuerUrl' does not use https; verifiers will reject the card.")
-    val credentialSubject = ("fhirVersion" -> FhirConfigurationManager.fhirConfig.fhirVersion) ~ ("fhirBundle" -> bundle)
+    val credentialSubject = ("fhirVersion" -> fhirConfigurationManager.fhirConfig.fhirVersion) ~ ("fhirBundle" -> bundle)
     val vc = ("type" -> JArray(List(JString(HEALTH_CARD_TYPE)))) ~ ("credentialSubject" -> credentialSubject)
     val payload = ("iss" -> issuerUrl) ~ ("nbf" -> System.currentTimeMillis() / 1000) ~ ("vc" -> vc)
     val jwk = signingKey
@@ -152,7 +150,7 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
    * @return None if no clinical resource matches, otherwise the bundle and (entry index, resource type, resource id) of each entry
    */
   private def prepareBundle(operationRequest: FHIROperationRequest, patientId: String): Future[Option[(Resource, Seq[(Int, String, String)])]] = {
-    ResourceManager.getResource("Patient", patientId, excludeExtraFields = true) flatMap {
+    fhirConfigurationManager.resourceManager.getResource("Patient", patientId, excludeExtraFields = true) flatMap {
       case None =>
         throw new BadRequestException(Seq(invalid(s"Patient '$patientId' not found.")))
       case Some(patient) =>
@@ -196,11 +194,11 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
       case "Immunization" | "Observation" | "Condition" | "MedicationStatement" | "FamilyMemberHistory" =>
         //Codes are OR'ed in a single comma separated value; separate values of a search parameter are AND'ed
         val codeFilter = if (codes.isEmpty) Map.empty[String, List[String]] else Map(CODE_SEARCH_PARAM(rtype) -> List(codes.map(_.replace(",", "\\,")).mkString(",")))
-        ResourceManager.searchResources(rtype, getParams(rtype, commonParams ++ codeFilter), excludeExtraParams = true)
-          .map(_._2)
+        fhirConfigurationManager.resourceManager.searchResources(rtype, getParams(rtype, commonParams ++ codeFilter), excludeExtraParams = true)
+          .map(_.matches)
       case "CarePlan" =>
-        ResourceManager.searchResources("CarePlan", getParams("CarePlan", commonParams ++ Map("status" -> List("active"), "_include" -> List("*"))), excludeExtraParams = true)
-          .map { case (_, carePlans, includedResources) => carePlans ++ includedResources }
+        fhirConfigurationManager.resourceManager.searchResources("CarePlan", getParams("CarePlan", commonParams ++ Map("status" -> List("active"), "_include" -> List("*"))), excludeExtraParams = true)
+          .map(result => result.matches ++ result.includes)
       case "Composition" =>
         //credentialValueSet codes filter Composition.type
         searchLatestComposition(patientRef, codes, since)
@@ -221,8 +219,8 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
       Map("subject" -> List(patientRef), "_sort" -> List("-date"), "_count" -> List("1")) ++
         since.toList.map(s => "_lastUpdated" -> List("ge" + s)) ++
         (if (types.isEmpty) Nil else List("type" -> List(types.map(_.replace(",", "\\,")).mkString(","))))
-    ResourceManager.searchResources("Composition", getParams("Composition", params), excludeExtraParams = true) flatMap {
-      case (_, compositions, _) => compositions.headOption match {
+    fhirConfigurationManager.resourceManager.searchResources("Composition", getParams("Composition", params), excludeExtraParams = true) flatMap {
+      result => result.matches.headOption match {
         case None => Future.apply(Seq.empty)
         case Some(composition) =>
           resolveReferences(Seq(composition), COMPOSITION_REFERENCE_DEPTH, Set(resourceKey(composition), patientRef)).map(composition +: _)
@@ -244,13 +242,13 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
         .filter(_.matches("[A-Z][A-Za-z]+/[A-Za-z0-9\\-.]{1,64}"))
         .filterNot(ref => known.contains(ref) || ref.startsWith("Patient/"))
         .distinct
-        .filter(ref => FhirConfigurationManager.fhirConfig.resourceConfigurations.contains(ref.takeWhile(_ != '/')))
+        .filter(ref => fhirConfigurationManager.fhirConfig.resourceConfigurations.contains(ref.takeWhile(_ != '/')))
     if (depth <= 0 || references.isEmpty)
       Future.apply(Seq.empty)
     else
       Future.sequence(
         references.groupBy(_.takeWhile(_ != '/')).toSeq.map { case (rtype, refs) =>
-          ResourceManager.getResourcesWithIds(rtype, refs.map(_.dropWhile(_ != '/').drop(1)).toSet, excludeExtraFields = true)
+          fhirConfigurationManager.resourceManager.getResourcesWithIds(rtype, refs.map(_.dropWhile(_ != '/').drop(1)).toSet, excludeExtraFields = true)
         }
       ).flatMap(found => {
         val resolved = found.flatten
@@ -274,7 +272,7 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
   }
 
   private def getParams(resourceType: String, params: Map[String, List[String]]) = {
-    FHIRSearchParameterValueParser.parseSearchParameters(resourceType, params.filter(_._2.nonEmpty))
+    fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(resourceType, params.filter(_._2.nonEmpty))
   }
 
   /**
@@ -382,10 +380,10 @@ class HealthCardIssueOperationHandler extends FHIROperationHandlerService {
     if (valueSetUrls.isEmpty)
       Future.apply(Seq.empty)
     else {
-      val searchParams = FHIRSearchParameterValueParser.parseSearchParameters("ValueSet", Map("url" -> valueSetUrls.toList))
-      ResourceManager.searchResources("ValueSet", searchParams, excludeExtraParams = true) map { case (_, valueSets, _) =>
+      val searchParams = fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters("ValueSet", Map("url" -> valueSetUrls.toList))
+      fhirConfigurationManager.resourceManager.searchResources("ValueSet", searchParams, excludeExtraParams = true) map { result =>
         val codes = for {
-          valueSet <- valueSets
+          valueSet <- result.matches
           JArray(includes) <- List(valueSet \ "compose" \ "include")
           include <- includes
           JString(system) <- List(include \ "system")
