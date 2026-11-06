@@ -2,14 +2,17 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <parent>
-        <groupId>io.onfhir</groupId>
-        <artifactId>fhir-repository</artifactId>
-        <version>3.2-SNAPSHOT</version>
-    </parent>
     <modelVersion>4.0.0</modelVersion>
 
-    <artifactId>onfhir-common</artifactId>
+    <parent>
+        <groupId>io.onfhir</groupId>
+        <artifactId>fhir-repository_2.13</artifactId>
+        <version>${revision}</version>
+    </parent>
+
+    <artifactId>onfhir-common_2.13</artifactId>
+    <name>Common classes across onFHIR</name>
+
     <packaging>jar</packaging>
 
     <build>
@@ -92,9 +95,12 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-core</artifactId>
-            <version>${logback.version}</version>
         </dependency>
         <!--IO Utilities-->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-lang3</artifactId>
+        </dependency>
         <dependency>
             <groupId>commons-io</groupId>
             <artifactId>commons-io</artifactId>

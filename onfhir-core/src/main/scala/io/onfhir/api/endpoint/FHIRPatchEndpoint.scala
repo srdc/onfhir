@@ -3,12 +3,13 @@ package io.onfhir.api.endpoint
 import akka.http.scaladsl.model.headers.`If-Match`
 import akka.http.scaladsl.server.Directives._
 import akka.http.scaladsl.server.{Directives, Route}
-import io.onfhir.api.{FHIR_HTTP_OPTIONS, Resource}
+import io.onfhir.api.{FHIR_HTTP_OPTIONS, RESOURCE_ID_REGEX, RESOURCE_TYPE_REGEX, Resource}
 import io.onfhir.api.model.FHIRRequest
 import io.onfhir.api.model.FHIRMarshallers._
 import io.onfhir.api.parsers.FHIRSearchParameterValueParser
 import io.onfhir.api.service.FHIRPatchService
 import io.onfhir.authz.{AuthContext, AuthzContext, AuthzManager}
+import io.onfhir.config.FhirConfigurationManager.authzManager
 import io.onfhir.config.OnfhirConfig
 /**
   * Created by tuncay on 4/28/2017.
@@ -23,17 +24,17 @@ trait FHIRPatchEndpoint {
     */
   def patchRoute(fhirRequest: FHIRRequest, authContext: (AuthContext, Option[AuthzContext])):Route = {
     patch {
-      optionalHeaderValueByType[`If-Match`](()) { ifMatch => //for version-aware updates
+      optionalHeaderValueByType(`If-Match`) { ifMatch => //for version-aware updates
         optionalHeaderValueByName(FHIR_HTTP_OPTIONS.PREFER) { prefer =>
           //Normal PATCH [base]/[type]/[id] {?_format=[mime-type]}
-          pathPrefix(Segment / Segment) { (_type, _id) =>
+          pathPrefix(RESOURCE_TYPE_REGEX / RESOURCE_ID_REGEX) { (_type, _id) =>
             pathEndOrSingleSlash {
               //Create the FHIR request object
               fhirRequest.initializePatchRequest(_type, Some(_id), ifMatch, prefer)
               entity(as[Resource]) { resource =>
                 fhirRequest.resource = Some(resource)
                 //Check authorization
-                AuthzManager.authorize(authContext._2, fhirRequest) {
+                authzManager.authorize(authContext._2, fhirRequest) {
                   complete {
                     new FHIRPatchService().executeInteraction(fhirRequest)
                   }
@@ -42,7 +43,7 @@ trait FHIRPatchEndpoint {
             }
           } ~
             //PATCH [base]/[type]/?[search parameters]
-            pathPrefix(Segment) { _type =>
+            pathPrefix(RESOURCE_TYPE_REGEX) { _type =>
               pathEndOrSingleSlash {
                 //Create the FHIR request object
                 fhirRequest.initializePatchRequest(_type, None, ifMatch, prefer)
@@ -52,7 +53,7 @@ trait FHIRPatchEndpoint {
                   entity(as[Resource]) { resource =>
                     fhirRequest.resource = Some(resource)
                     //Complete the operation, internal authorization !!!
-                    AuthzManager.authorize(authContext._2, fhirRequest) {
+                    authzManager.authorize(authContext._2, fhirRequest) {
                       complete {
                         new FHIRPatchService().executeInteraction(fhirRequest)
                       }

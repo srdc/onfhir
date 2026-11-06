@@ -1,31 +1,31 @@
 package io.onfhir.authz
 
 import akka.http.scaladsl.model.StatusCodes
+import akka.http.scaladsl.server.Directive0
 import akka.http.scaladsl.server.directives.FutureDirectives.onComplete
 import akka.http.scaladsl.server.directives.{BasicDirectives, RouteDirectives}
-import akka.http.scaladsl.server.{Directive0, Rejection}
 import io.onfhir.Onfhir
-import io.onfhir.api.{FHIR_INTERACTIONS, FHIR_OPERATIONS, FHIR_PARAMETER_CATEGORIES}
 import io.onfhir.api.model.{FHIRRequest, FHIRResponse, Parameter}
-import io.onfhir.api.util.{FHIRUtil, ResourceChecker}
-import io.onfhir.config.{FhirConfigurationManager, OnfhirConfig}
+import io.onfhir.api.util.{FHIRServerUtil, ResourceChecker}
+import io.onfhir.api.{FHIR_INTERACTIONS, FHIR_OPERATIONS, FHIR_PARAMETER_CATEGORIES}
+import io.onfhir.config.{IFhirConfigurationManager, OnfhirConfig}
 import io.onfhir.db.ResourceManager
 import io.onfhir.exception.{AuthorizationFailedException, AuthorizationFailedRejection}
 import org.slf4j.{Logger, LoggerFactory}
 
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContextExecutor, Future}
 import scala.util.Success
 
 /**
   * Created by tuncay on 19/12/2018.
   * Authorization Manager that authorizes the FHIR interactions
   */
-object AuthzManager {
+class AuthzManager(fhirConfigurationManager: IFhirConfigurationManager) {
   //Execution context
-  implicit val executionContext = Onfhir.actorSystem.dispatcher
+  implicit val executionContext: ExecutionContextExecutor = Onfhir.actorSystem.dispatcher
   //Logger
   private val logger: Logger = LoggerFactory.getLogger(this.getClass)
-
+  val resourceChecker = new ResourceChecker(fhirConfigurationManager.fhirConfig)
 
   /**
     * Our authorization directive
@@ -114,7 +114,7 @@ object AuthzManager {
                 })
           case FHIR_INTERACTIONS.TRANSACTION =>
             //If any child request fails within transaction for authorization, return failure
-            val results = fhirRequest.childRequests.to[scala.collection.immutable.Iterable]
+            val results = fhirRequest.childRequests
               .map(cr => {
                 val childAuthzResult = getAuthorizationDecision(authzContext, cr)
                 authorizeForSimpleInteraction(cr, childAuthzResult).map(r => cr -> r)
@@ -162,7 +162,7 @@ object AuthzManager {
       fhirRequest.interaction match {
         //If we have the resource content for the interaction, we check it if it is OK with resource restrictions
         case FHIR_INTERACTIONS.CREATE | FHIR_INTERACTIONS.UPDATE =>
-          ResourceChecker.checkIfResourceSatisfies(fhirRequest.resourceType.get, resourceRestrictions, fhirRequest.resource.get)
+          resourceChecker.checkIfResourceSatisfies(fhirRequest.resourceType.get, resourceRestrictions, fhirRequest.resource.get)
         //TODO Check patch items if the given values satisfies resource restrictions
         case  FHIR_INTERACTIONS.PATCH => true
         //For all other resources including the operations we don't care (For operations, detailed authorization should be done on content within the implementations)
@@ -190,12 +190,12 @@ object AuthzManager {
       //Only include the required parameter paths to minimize parsing, etc
       val includedElements =
         resourceRestrictions
-          .map(p=> FHIRUtil.extractElementPaths(fhirRequest.resourceType.get, p))
+          .map(p=> fhirConfigurationManager.fhirServerUtil.extractElementPaths(fhirRequest.resourceType.get, p))
           .reduce((s1,s2) => s1 ++ s2)
       //Retrieve the mentioned document
-      ResourceManager
+      fhirConfigurationManager.resourceManager
         .getResource(fhirRequest.resourceType.get, fhirRequest.resourceId.get, fhirRequest.versionId, includingOrExcludingFields = Some(true -> includedElements), excludeExtraFields = true)
-        .map(_.forall(r => ResourceChecker.checkIfResourceSatisfies(fhirRequest.resourceType.get, resourceRestrictions, r)))
+        .map(_.forall(r => resourceChecker.checkIfResourceSatisfies(fhirRequest.resourceType.get, resourceRestrictions, r)))
 
     }
     else if(fhirRequest.resourceType.isDefined){
@@ -264,6 +264,8 @@ object AuthzManager {
         case Some(ac) if ac.isActive => //if token is active check if the operation is allowed
           AuthzConfigurationManager.authorizationHandler
             .authorize(ac, fhirRequest.interaction, fhirRequest.resourceType, fhirRequest.resourceId)
+        case Some(ac) if !ac.isActive =>
+          AuthzResult.failureInvalidToken(ac.reasonNotActive.getOrElse("Invalid access token or we cannot resolve it..."))
         //If token is invalid return false
         case _ => AuthzResult.failureInvalidToken("Invalid access token or we cannot resolve it...")
      }

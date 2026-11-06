@@ -1,7 +1,6 @@
 package io.onfhir.audit
 
 import java.util.concurrent.{ConcurrentLinkedQueue, TimeUnit}
-
 import akka.actor.{Actor, ActorSystem, Cancellable, Props}
 import akka.http.scaladsl.Http
 import akka.http.scaladsl.model._
@@ -13,25 +12,22 @@ import io.onfhir.api.model.{FHIRRequest, FHIRResponse}
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.audit.AuditManager.{AuditEventLog, FlushAudits}
 import io.onfhir.authz._
-import io.onfhir.config.OnfhirConfig
-import io.onfhir.config.FhirConfigurationManager.fhirConfig
-import io.onfhir.config.FhirConfigurationManager.fhirAuditCreator
-import io.onfhir.db.ResourceManager
+import io.onfhir.config.{IFhirConfigurationManager, OnfhirConfig}
 import io.onfhir.util.JsonFormatter._
 import org.json4s.JsonDSL._
 import org.slf4j.{Logger, LoggerFactory}
 
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContextExecutor, Future}
 import scala.concurrent.duration.FiniteDuration
 import scala.util.{Failure, Success}
 
 /**
   * Created by tuncay on 5/6/2017.
   */
-class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor {
+class AuditManager(fhirConfigurationManager: IFhirConfigurationManager, customAuditHandler:Option[ICustomAuditHandler]) extends Actor {
   //Actor system
   implicit val actorSystem:ActorSystem = Onfhir.actorSystem
-  implicit val executionContext = context.dispatcher // actorSystem.dispatchers.lookup("akka.actor.onfhir-blocking-dispatcher")
+  implicit val executionContext: ExecutionContextExecutor = context.dispatcher // actorSystem.dispatchers.lookup("akka.actor.onfhir-blocking-dispatcher")
 
   //Logger for actor
   private val logger: Logger = LoggerFactory.getLogger("AuditManager")
@@ -45,18 +41,22 @@ class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor
   /**
     * Before starting this actor
     */
-  override def preStart() {
+  override def preStart():Unit = {
     //If it is remote auditing, schedule batch auditing with given interval
     if(OnfhirConfig.fhirAuditingRepository == "remote" && OnfhirConfig.fhirAuditingRepositoryUrl.isDefined) {
       logger.info(s"Scheduling remote batch auditing service with interval; '${OnfhirConfig.fhirAuditingRemoteBatchInterval}' minutes ... ")
-      scheduledRemoteAuditSender = Some(actorSystem.scheduler.schedule(FiniteDuration.apply(OnfhirConfig.fhirAuditingRemoteBatchInterval, TimeUnit.MINUTES), FiniteDuration.apply(OnfhirConfig.fhirAuditingRemoteBatchInterval, TimeUnit.MINUTES), self, FlushAudits()))
+      scheduledRemoteAuditSender =
+        Some(
+          actorSystem.scheduler
+            .scheduleAtFixedRate(FiniteDuration.apply(OnfhirConfig.fhirAuditingRemoteBatchInterval, TimeUnit.MINUTES), FiniteDuration.apply(OnfhirConfig.fhirAuditingRemoteBatchInterval, TimeUnit.MINUTES), self, FlushAudits())
+        )
     }
   }
 
   /**
     * After starting this actor
     */
-  override def postStop() {
+  override def postStop():Unit = {
     //Cancel the scheduler, if audit manager is stopped
     logger.info("Stopping AuditManager and related scheduler...")
     scheduledRemoteAuditSender.foreach(_.cancel())
@@ -112,7 +112,7 @@ class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor
     } else {
       logger.info("No audits to send!...")
     }
-    Unit
+    ()
   }
 
   /**
@@ -185,16 +185,16 @@ class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor
                 val auditRecords =
                   fhirRequest.interaction match {
                     case FHIR_INTERACTIONS.BATCH | FHIR_INTERACTIONS.TRANSACTION =>
-                      fhirAuditCreator.createAuditResourcesForBatchTransaction(fhirRequest, authContext, authzContext, httpResponse.status)
+                      fhirConfigurationManager.fhirAuditCreator.createAuditResourcesForBatchTransaction(fhirRequest, authContext, authzContext, httpResponse.status)
                     case _ if fhirRequest.interaction != FHIR_INTERACTIONS.CREATE || !fhirRequest.resourceType.contains("AuditEvent") =>
-                      Seq(fhirAuditCreator.createAuditResource(fhirRequest, authContext, authzContext, httpResponse.status))
+                      Seq(fhirConfigurationManager.fhirAuditCreator.createAuditResource(fhirRequest, authContext, authzContext, httpResponse.status))
                     case  _ =>
                       Nil
                   }
                 //Saving the audits to local FHIR repo
                 if(OnfhirConfig.fhirAuditingRepository == "local")
                   auditRecords.map(auditRecord => {
-                    ResourceManager.createResource("AuditEvent", auditRecord)
+                    fhirConfigurationManager.resourceManager.createResource("AuditEvent", auditRecord)
                     //new FHIRCreateService().performCreate(auditRecord, fhirConfig.FHIR_AUDIT_EVENT)
                   })
                 else //Sending the audits to a remote FHIR repo
@@ -203,11 +203,11 @@ class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor
                     //Send the audits if it exceeds the batch size
                     if (remoteAudits.size() > OnfhirConfig.fhirAuditingRemoteBatchSize)
                       sendBatchAudits()
-                    Future(Unit)
+                    Future(())
                   })
               case any =>
                 logger.error(s"Unknown default audit mode '$any'")
-                Seq(Future(Unit))
+                Seq(Future(()))
             }
         }
 
@@ -218,12 +218,12 @@ class AuditManager(customAuditHandler:Option[ICustomAuditHandler]) extends Actor
             case br:Boolean => if(!br) logger.error(s"Problem in custom audit sending!")
             case _ =>
           }
-          Future(Unit)
+          Future(())
         })
       } catch {
         case e:Exception =>
           logger.error("Unexpected error while creating/sending audit", e)
-          Future(Unit)
+          Future(())
       }
     }
   }
@@ -280,7 +280,7 @@ object AuditManager {
     * @return
     */
   def audit(fhirRequest: FHIRRequest, authContext: AuthContext, authzContext: Option[AuthzContext]): Directive0 =
-    Directives.mapResponse { httpResponse ⇒
+    Directives.mapResponse { httpResponse =>
       //Create and Store audit
       if(!OnfhirConfig.fhirAuditingRepository.equalsIgnoreCase(AUDITING_METHOD_NONE))
         Onfhir.actorSystem.actorSelection(s"/user/$ACTOR_NAME") ! AuditEventLog(fhirRequest, authContext, authzContext, httpResponse)
@@ -292,6 +292,6 @@ object AuditManager {
     * Props for Actor
     * @return
     */
-  def props(customAuditHandler:Option[ICustomAuditHandler] = None) = Props(new AuditManager(customAuditHandler))
+  def props(fhirConfigurationManager: IFhirConfigurationManager, customAuditHandler:Option[ICustomAuditHandler] = None) = Props(new AuditManager(fhirConfigurationManager, customAuditHandler))
 
 }

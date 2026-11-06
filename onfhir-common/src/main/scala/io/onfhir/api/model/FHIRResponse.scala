@@ -4,8 +4,9 @@ import akka.http.javadsl.model.headers.WWWAuthenticate
 import akka.http.scaladsl.model._
 import io.onfhir.api.Resource
 import io.onfhir.api._
+import io.onfhir.util.JsonFormatter
 import io.onfhir.util.JsonFormatter._
-import org.json4s.{Extraction}
+import org.json4s.Extraction
 
 /**
   * Object representing a HttpResponse for FHIR protocol
@@ -22,13 +23,27 @@ case class FHIRResponse(
                          var responseBody:Option[Resource] = None,
                          location:Option[Uri] = None,
                          lastModified:Option[DateTime] = None,
-                         newVersion:Option[Long]=None,
+                         newVersion:Option[String]=None,
                          outcomeIssues:Seq[OutcomeIssue] = Seq.empty,
                          authenticateHeader:Option[WWWAuthenticate] = None,
                          var xCorrelationId:Option[String] = None,
                          xIntermediary:Option[String] = None
                        ) {
   def isError:Boolean = httpStatus.isFailure()
+
+  def isNonTransientError:Boolean = httpStatus.isFailure() && httpStatus.intValue() != 409
+
+  /**
+   * Whether the error is transient according to FHIR API
+   * @return
+   */
+  def isTransientError:Boolean = httpStatus.intValue() == 409
+
+  override def toString(): String = {
+    s"***** FHIR Response ${xCorrelationId.map(i => s"($i)").getOrElse("")} *****\n" +
+      s"Status: ${httpStatus.intValue()}\n" +
+      s"Body: ${responseBody.map(r => JsonFormatter.convertToJson(r).toPrettyJson)}"
+  }
 }
 
 /**
@@ -68,7 +83,7 @@ object FHIRResponse {
     * @return
     */
   def errorResponse(code:StatusCode, issues:Seq[OutcomeIssue], newVersion:Option[Long]=None):FHIRResponse = {
-    FHIRResponse(httpStatus = code, newVersion= newVersion, outcomeIssues = issues)
+    FHIRResponse(httpStatus = code, newVersion= newVersion.map(""+_), outcomeIssues = issues)
   }
 
   /**

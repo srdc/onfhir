@@ -41,7 +41,7 @@ object FHIRResponseUnmarshaller {
         if (httpResponse.status.isFailure())
           FHIRResponse(
             httpStatus = httpResponse.status,
-            responseBody = None,
+            responseBody = rbody,
             location = getLocation(httpResponse),
             lastModified = getLastModified(httpResponse),
             newVersion = getNewVersion(httpResponse),
@@ -78,11 +78,11 @@ object FHIRResponseUnmarshaller {
       .map(_.date)
   }
 
-  private def getNewVersion(httpResponse: HttpResponse): Option[Long] = {
+  private def getNewVersion(httpResponse: HttpResponse): Option[String] = {
     httpResponse.headers
       .find(_.isInstanceOf[ETag])
       .map(_.asInstanceOf[ETag])
-      .map(_.etag.tag.toLong)
+      .map(_.etag.tag)
   }
 
   private def parseOperationOutcome(operationOutcome: JObject): Seq[OutcomeIssue] = {
@@ -95,8 +95,13 @@ object FHIRResponseUnmarshaller {
     OutcomeIssue(
       severity = FHIRUtil.extractValue[String](outcomeIssue, "severity"),
       code = FHIRUtil.extractValue[String](outcomeIssue, "code"),
-      details = FHIRUtil.extractValueOptionByPath[Seq[String]](outcomeIssue, "details.coding.code").getOrElse(Nil).headOption,
-      diagnostics = FHIRUtil.extractValueOption[String](outcomeIssue, "diagnostics"),
+      details =
+        FHIRUtil
+          .extractValueOptionByPath[Seq[String]](outcomeIssue, "details.coding.code")
+          .getOrElse(Nil).headOption,
+      diagnostics =
+        FHIRUtil.extractValueOption[String](outcomeIssue, "diagnostics")
+          .orElse(FHIRUtil.extractValueOptionByPath[String](outcomeIssue, "details.text")),
       expression =
         FHIRUtil.extractValueOption[Seq[String]](outcomeIssue, "expression")
           .orElse(FHIRUtil.extractValueOption[Seq[String]](outcomeIssue, "location"))

@@ -28,6 +28,12 @@ trait IOnFhirClient {
   def next[T<:FHIRPaginatedBundle](bundle: T):Future[T]
 
   /**
+   * Return builder for FHIR Capabilities interaction
+   * @return
+   */
+  def capabilities():FhirMetadataRequestBuilder
+
+  /**
    * Return builder for FHIR create interaction
    * @param resource  Resource to create
    * @return
@@ -166,13 +172,11 @@ trait IOnFhirClient {
   def search(rtype:String, count:Int):FhirSearchRequestBuilder
 
   /**
-   * Start search from a specific page
-   * @param rtype
-   * @param count
-   * @param page
+   * Return the builder for getting the FHIR search page from the given link
+   * @param link
    * @return
    */
-  def search(rtype:String, count:Int, page:Long):FhirSearchRequestBuilder
+  def getSearchPage(link:String):FhirGetSearchPageRequestBuilder
 
   /**
    * Return builder for FHIR operation

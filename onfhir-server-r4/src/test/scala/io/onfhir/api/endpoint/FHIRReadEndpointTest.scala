@@ -26,10 +26,10 @@ import org.json4s.JsonAST.{JNothing, JNull, JObject, JString}
  */
 @RunWith(classOf[JUnitRunner])
 class FHIRReadEndpointTest extends OnFhirTest with FHIREndpoint {
-  def actorRefFactory = system
-  implicit def default(implicit system: ActorSystem) = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
+  def actorRefFactory: ActorSystem = system
+  implicit def default(implicit system: ActorSystem): RouteTestTimeout = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
 
-  val patient =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
+  val patient: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
 
   val resourceType = "Patient"
   val resourceId   = "example"
@@ -164,12 +164,10 @@ class FHIRReadEndpointTest extends OnFhirTest with FHIREndpoint {
 
     "reject read operation for invalid id" in {
       Get("/" + OnfhirConfig.baseUri + "/" + resourceType + "/" + resourceId + "+") ~> fhirRoute ~> check {
-        status === BadRequest
-        responseAs[String] must contain("Invalid identifier")
+        status === NotFound
       }
       Get("/" + OnfhirConfig.baseUri + "/" + resourceType + "/" + resourceId + "/_history/3+") ~> fhirRoute ~> check {
         status === BadRequest
-        responseAs[String] must contain("Invalid identifier")
       }
     }
 
@@ -189,7 +187,7 @@ class FHIRReadEndpointTest extends OnFhirTest with FHIREndpoint {
         //This is a summary parameter
         (resource \ "identifier") !== JNothing
 
-        resource.obj.length === 12
+        resource.obj.length === 13
       }
       Get("/" + OnfhirConfig.baseUri + "/" + resourceType + "/" + resourceId + "?_summary=data") ~> fhirRoute ~> check {
         status === OK

@@ -1,14 +1,13 @@
 package io.onfhir.api.model
 
 import java.time.Instant
-
 import akka.http.scaladsl.model.{ContentType, HttpMethod, Uri}
 import akka.http.scaladsl.model.headers.{`If-Match`, `If-Modified-Since`, `If-None-Match`, `X-Forwarded-For`, `X-Forwarded-Host`}
 import io.onfhir.api.Resource
 import io.onfhir.api._
-import io.onfhir.api.parsers.{BundleRequestParser, FHIRSearchParameterValueParser}
+import io.onfhir.api.parsers.BundleRequestParser
+import io.onfhir.util.JsonFormatter
 import io.onfhir.util.JsonFormatter.formats
-import io.onfhir.config.FhirConfigurationManager.fhirConfig
 
 /**
   * Created by tuncay on 5/11/2017.
@@ -64,21 +63,28 @@ case class FHIRRequest(
   private var parsedQueryParams:Either[List[Parameter], Map[String, List[Parameter]]] = Left(List.empty)
 
   def addParsedQueryParams(params:List[Parameter]):Unit = {
-    parsedQueryParams = Left(parsedQueryParams.left.get ++ params)
+    parsedQueryParams = Left(parsedQueryParams.left.getOrElse(List.empty[Parameter]) ++ params)
   }
 
   def addParsedQueryParams(rtype:String, params:List[Parameter]):Unit = {
+    val tempMap =
+      parsedQueryParams
+        .swap
+        .left
+        .getOrElse(Map.empty[String, List[Parameter]])
+
     parsedQueryParams = Right(
-      parsedQueryParams.right.getOrElse(Map.empty).get(rtype) match {
-        case Some(p) => parsedQueryParams.right.getOrElse(Map.empty) ++ Map(rtype -> (p ++ params))
-        case None =>   parsedQueryParams.right.getOrElse(Map.empty) ++ Map(rtype -> params)
-      }
+      tempMap
+        .get(rtype) match {
+          case Some(p) => tempMap ++ Map(rtype -> (p ++ params))
+          case None =>  tempMap ++ Map(rtype -> params)
+        }
     )
   }
 
-  def getParsedQueryParams():List[Parameter] = parsedQueryParams.left.get
+  def getParsedQueryParams():List[Parameter] = parsedQueryParams.left.getOrElse(List.empty[Parameter])
 
-  def getAllParsedQueryParams():Map[String, List[Parameter]] = parsedQueryParams.right.get
+  def getAllParsedQueryParams():Map[String, List[Parameter]] = parsedQueryParams.swap.left.getOrElse(Map.empty[String, List[Parameter]])
 
   //Set id for the request externally
   def setId(id:Option[String]):FHIRRequest = {
@@ -278,5 +284,24 @@ case class FHIRRequest(
     * Get Location of request in transaction (Used for identifiying erroneous requests within transactions/batchs)
     */
   def getRequestLocation():String = s"Request Id: ${id}, Request Url: ${requestUri}"
+
+  /**
+   * Get a log string summarizing the FHIR request
+   * @return
+   */
+  def getSummaryString():String = {
+    val attributes =
+      Seq(
+      "Interaction" -> interaction,
+      "Request Id" -> id,
+      "Request Url" -> requestUri
+      ) ++
+        resourceType.map(rtype => "ResourceType" -> rtype).toSeq ++
+        resourceId.map(rid => "ResourceId" -> rid).toSeq ++
+        resource.map(r => s"Resource" -> JsonFormatter.convertToJson(r).toJson) ++
+        (if(queryParams.nonEmpty) Some("Query" -> queryParams.flatMap(qp => qp._2.map(v => s"${qp._1}=${v}")).mkString("&")) else None).toSeq
+
+    attributes.map(a => s"${a._1}: ${a._2}").mkString(", ")
+  }
 }
 

@@ -2,11 +2,11 @@ package io.onfhir.api.service
 
 import akka.http.scaladsl.model.StatusCodes
 import io.onfhir.api._
-import io.onfhir.api.model.{FHIRRequest, FHIRResponse, Parameter}
-import io.onfhir.api.parsers.FHIRSearchParameterValueParser
+import io.onfhir.api.model.{FHIRRequest, FHIRResponse, FHIRSearchResult, Parameter}
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.validation.FHIRApiValidator
 import io.onfhir.authz.AuthzContext
+import io.onfhir.config.OnfhirConfig
 import io.onfhir.db.{ResourceManager, TransactionSession}
 import io.onfhir.exception.{InvalidParameterException, UnsupportedParameterException}
 
@@ -43,11 +43,11 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
       FHIRApiValidator.validateCompartmentSearchOnResourceType(fhirRequest.compartmentType.get, fhirRequest.resourceType.get)
       FHIRApiValidator.validateId(fhirRequest.compartmentId.get)
 
-      fhirRequest.addParsedQueryParams(List(FHIRSearchParameterValueParser.constructCompartmentSearchParameter(fhirRequest.compartmentType.get, fhirRequest.compartmentId.get, fhirRequest.resourceType.get)))
+      fhirRequest.addParsedQueryParams(List(fhirConfigurationManager.fhirSearchParameterValueParser.constructCompartmentSearchParameter(fhirRequest.compartmentType.get, fhirRequest.compartmentId.get, fhirRequest.resourceType.get)))
     }
 
     fhirRequest.addParsedQueryParams(
-      FHIRSearchParameterValueParser.parseSearchParameters(fhirRequest.resourceType.get, fhirRequest.queryParams, fhirRequest.prefer))
+      fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(fhirRequest.resourceType.get, fhirRequest.queryParams, fhirRequest.prefer))
   }
 
   /**
@@ -75,7 +75,7 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
         FHIRApiValidator.validateCompartmentSearchOnResourceType(fhirRequest.compartmentType.get, rtype)
         //Add the compartment search parameter for each resource type
         fhirRequest
-          .addParsedQueryParams(rtype, List(FHIRSearchParameterValueParser.constructCompartmentSearchParameter(fhirRequest.compartmentType.get, fhirRequest.compartmentId.get, rtype)))
+          .addParsedQueryParams(rtype, List(fhirConfigurationManager.fhirSearchParameterValueParser.constructCompartmentSearchParameter(fhirRequest.compartmentType.get, fhirRequest.compartmentId.get, rtype)))
       })
     }
 
@@ -85,7 +85,7 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
         .addParsedQueryParams(
           rtype,
           try {
-            FHIRSearchParameterValueParser.parseSearchParameters(rtype, queryParams, Some(FHIR_HTTP_OPTIONS.FHIR_SEARCH_STRICT))
+            fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(rtype, queryParams, Some(FHIR_HTTP_OPTIONS.FHIR_SEARCH_STRICT))
           } catch {
             case e:UnsupportedParameterException => throw new InvalidParameterException(e.getMessage) // What is expected from standard
           }
@@ -128,10 +128,10 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
    */
   def searchSystemAndReturnBundle(parameters:Map[String, List[Parameter]], isAllResources:Boolean):Future[Resource] = {
     val rtypes = if(isAllResources) Nil else parameters.keys.toSeq
-    ResourceManager
+    fhirConfigurationManager.resourceManager
       .searchResourcesFromMultipleResourceTypes(parameters)(transactionSession)
       .map(searchResult =>
-        constructBundle(searchResult._1, searchResult._2, Nil, rtypes, parameters.headOption.map(_._2).getOrElse(List.empty[Parameter]))
+        constructBundle(FHIRSearchResult(searchResult._1, searchResult._2), rtypes, parameters.headOption.map(_._2).getOrElse(List.empty[Parameter]))
       )
   }
   /**
@@ -141,10 +141,10 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
     * @return
     */
   def searchAndReturnBundle(rtype:String, parameters:List[Parameter]):Future[Resource] = {
-    ResourceManager
+    fhirConfigurationManager.resourceManager
       .searchResources(rtype, parameters)(transactionSession)
       .map(searchResult =>
-        constructBundle(searchResult._1, searchResult._2, searchResult._3, Seq(rtype), parameters)
+        constructBundle(searchResult, Seq(rtype), parameters)
       )
   }
 
@@ -158,13 +158,16 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
    * @return
    */
   private def constructBundle(
-                               totalNumOfMatched:Long,
-                               matchedResources:Seq[Resource],
-                               includedResources:Seq[Resource],
+                               searchResult:FHIRSearchResult,
                                rtype:Seq[String],
                                parameters:List[Parameter]):Resource = {
     //Construct paging links
-    val pagingLinks = FHIRUtil.generateBundleLinks(rtype, None, totalNumOfMatched, parameters, isHistory = false)
+    val pagingLinks =
+      if(OnfhirConfig.fhirDefaultPagination == "offset" || parameters.exists(p => p.name == FHIR_SEARCH_RESULT_PARAMETERS.SEARCH_AFTER || p.name == FHIR_SEARCH_RESULT_PARAMETERS.SEARCH_BEFORE))
+        fhirConfigurationManager.fhirServerUtil.generateBundleLinksForOffsetBasedPagination(rtype, searchResult, parameters)
+      else
+        fhirConfigurationManager.fhirServerUtil.generateBundleLinks(rtype, None, searchResult.total, searchResult.matches.length, parameters, isHistory = false)
+
 
     //Whether search results are summarized or not
     val summaryParamValue = parameters.find(p => p.name == FHIR_SEARCH_RESULT_PARAMETERS.SUMMARY).map(_.valuePrefixList.head._2)
@@ -173,11 +176,11 @@ class FHIRSearchService(transactionSession: Option[TransactionSession] = None) e
 
     //Create FHIR bundle entries
     val bundleEntries =
-      matchedResources.map(matchedResource => FHIRUtil.createBundleEntry(matchedResource, FHIR_BUNDLE_TYPES.SEARCH_SET, isSummarized)) ++
-        includedResources.map(includedResource => FHIRUtil.createBundleEntry(includedResource, FHIR_BUNDLE_TYPES.SEARCH_SET, isSummarized, isMatched = false))
+      searchResult.matches.map(matchedResource => fhirConfigurationManager.fhirServerUtil.createBundleEntry(matchedResource, FHIR_BUNDLE_TYPES.SEARCH_SET, isSummarized)) ++
+        searchResult.includes.map(includedResource => fhirConfigurationManager.fhirServerUtil.createBundleEntry(includedResource, FHIR_BUNDLE_TYPES.SEARCH_SET, isSummarized, isMatched = false))
 
-    logger.debug(s"Returning ${matchedResources.length} resources from $totalNumOfMatched and ${includedResources.length} documents are marked as include...")
+    logger.debug(s"Returning ${searchResult.matches.length} resources from ${searchResult.total} and ${searchResult.includes.length} documents are marked as include...")
     //Create and return bundle
-    FHIRUtil.createBundle(FHIR_BUNDLE_TYPES.SEARCH_SET, pagingLinks, bundleEntries, totalNumOfMatched, summaryParamValue)
+    FHIRUtil.createBundle(FHIR_BUNDLE_TYPES.SEARCH_SET, pagingLinks, bundleEntries, searchResult.total, summaryParamValue)
   }
 }

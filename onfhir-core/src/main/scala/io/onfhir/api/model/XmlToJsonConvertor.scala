@@ -3,10 +3,11 @@ package io.onfhir.api.model
 import java.io.Reader
 
 import io.onfhir.api.{FHIR_COMMON_FIELDS, FHIR_DATA_TYPES, Resource}
-import io.onfhir.api.util.{BaseFhirProfileHandler, FHIRUtil}
+import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.validation.ProfileRestrictions
-import io.onfhir.config.FhirConfig
+import io.onfhir.config.FhirServerConfig
 import io.onfhir.exception.UnprocessableEntityException
+import io.onfhir.validation.BaseFhirProfileHandler
 import org.json4s.JsonAST.{JArray, JBool, JDecimal, JDouble, JField, JInt, JNothing, JNull, JObject, JString, JValue}
 import org.json4s.JsonDSL._
 import org.slf4j.{Logger, LoggerFactory}
@@ -19,7 +20,7 @@ import scala.xml.{Elem, Node}
  * Class that handles conversion of FHIR XML representation to FHIR JSON and back
  * @param fhirConfig
  */
-class XmlToJsonConvertor(fhirConfig: FhirConfig) extends BaseFhirProfileHandler(fhirConfig) {
+class XmlToJsonConvertor(fhirConfig: FhirServerConfig) extends BaseFhirProfileHandler(fhirConfig) {
   val logger: Logger = LoggerFactory.getLogger(this.getClass)
 
 
@@ -35,7 +36,7 @@ class XmlToJsonConvertor(fhirConfig: FhirConfig) extends BaseFhirProfileHandler(
         throw new UnprocessableEntityException(Seq(OutcomeIssue(FHIRResponse.SEVERITY_CODES.ERROR, FHIRResponse.OUTCOME_CODES.INVALID, None, Some(s"Invalid resource type ${parsedXml.label} in XML format!"), Seq("resourceType"))))
 
       val baseProfile: ProfileRestrictions = fhirConfig.getBaseProfile(parsedXml.label)
-      val baseProfileChain = fhirConfig.findProfileChain(baseProfile.url)
+      val baseProfileChain = fhirConfig.findProfileChain(baseProfile.url, baseProfile.version)
 
       val result = ("resourceType" -> parsedXml.label) ~
         convertNodeGroupToJson(parsedXml, baseProfileChain)
@@ -68,7 +69,7 @@ class XmlToJsonConvertor(fhirConfig: FhirConfig) extends BaseFhirProfileHandler(
         convertResourceToJson(children.head.asInstanceOf[Elem])
       //Extension is serialized in a special way
       case "extension" =>
-        val urlElem = node.attribute("url") match {
+        val urlElem = (node.attribute("url") : @unchecked) match {
           case Some(Seq(n)) =>
             JField("url", JString(n.text))
           case None => JField("url", JNull)
@@ -80,7 +81,7 @@ class XmlToJsonConvertor(fhirConfig: FhirConfig) extends BaseFhirProfileHandler(
       //div is special, so we embed the content
       case "div" => JString(node.toString())
       case _ =>
-        node.attribute("value") match {
+        (node.attribute("value") : @unchecked) match {
           //If it has a 'value' attribute it should be primitive
           case Some(Seq(v)) =>
             //Find the target type
@@ -145,7 +146,7 @@ class XmlToJsonConvertor(fhirConfig: FhirConfig) extends BaseFhirProfileHandler(
         .map(n => n._1.label -> n)
         .groupBy(_._1)
         .map(g => g._1 -> g._2.map(_._2)).toSeq.sortWith((g1, g2) => g1._2.head._2 < g2._2.head._2)
-        .map(g => g._1 -> g._2.map(_._1))
+        .map(g => g._1 -> g._2.map(_._1).toSeq)
 
     JObject(
       elements.flatMap(elem => convertElementToJson(elem, profileChain, parentPath)).toList

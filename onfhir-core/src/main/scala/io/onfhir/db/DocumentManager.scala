@@ -1,30 +1,39 @@
 package io.onfhir.db
 
-import java.time.Instant
-import java.util.UUID
-
 import com.mongodb.MongoClientSettings
 import com.mongodb.bulk.BulkWriteUpsert
-import com.mongodb.client.model.{BsonField, Field, InsertOneModel}
+import com.mongodb.client.model.UpdateOneModel
+import io.onfhir.api.util.FHIRUtil
+import io.onfhir.db.DocumentManager.getDocumentHelper
+import io.onfhir.exception.NotFoundException
+import org.mongodb.scala.model.{Field, Filters, InsertOneModel, ReplaceOneModel, ReplaceOptions}
+import org.mongodb.scala.result.InsertOneResult
+
+import java.time.Instant
+import java.util.UUID
+import scala.concurrent.Await
+import scala.concurrent.duration.DurationInt
+import scala.language.postfixOps
+
+//import com.mongodb.client.model.{BsonField, Field, InsertOneModel}
 import io.onfhir.Onfhir
 import io.onfhir.api._
 import io.onfhir.config.OnfhirConfig
 import io.onfhir.exception.{ConflictException, InternalServerException}
 import org.mongodb.scala.bson.collection.immutable.Document
 import org.mongodb.scala.bson.conversions.Bson
-import org.mongodb.scala.bson.{BsonArray, BsonDateTime, BsonDocument, BsonString, BsonValue, _}
+import org.mongodb.scala.bson.{BsonArray, BsonDocument, BsonString, BsonValue, _}
 import org.mongodb.scala.model.Filters.{and, equal, in, nin, notEqual}
 import org.mongodb.scala.model.Projections.{exclude, include}
 import org.mongodb.scala.model.Sorts.{ascending, descending}
+
 import com.mongodb.client.model.Updates.setOnInsert
 import io.onfhir.api.model.{FHIRResponse, OutcomeIssue}
 import io.onfhir.util.DateTimeUtil
-import org.bson.BsonValue
-import org.json4s.JValue
-import org.mongodb.scala.model.{Accumulators, Aggregates, BsonField, BulkWriteOptions, Filters, Projections, Sorts, UpdateOptions, Updates}
-import org.mongodb.scala.{Completed, FindObservable, MongoCollection, bson}
+import org.mongodb.scala.model.{Accumulators, Aggregates,  BulkWriteOptions, Projections, Sorts, UpdateOptions, Updates}
+import org.mongodb.scala.{FindObservable, MongoCollection}
 
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -55,17 +64,8 @@ object DocumentManager {
     */
   private def vidQuery(vid:String):Bson = equal(s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.VERSION_ID}", vid)
 
-  /***
-    * Query to get latest version documents
-    * @return
-    */
-  //private def isCurrentQuery:Bson = equal(FHIR_EXTRA_FIELDS.CURRENT, true)
-
-  /***
-    * Query to get the documents that are the latest version and active (not deleted)
-    * @return
-    */
-  private def isActiveQuery:Bson = /*and(isCurrentQuery,*/ notEqual(FHIR_EXTRA_FIELDS.METHOD, FHIR_METHOD_NAMES.METHOD_DELETE)//)
+  // Tuncay - 2024-08-14 - We don't need this any more as now we don't keep deleted versions in current collection
+  //private def isActiveQuery:Bson = /*and(isCurrentQuery,*/ notEqual(FHIR_EXTRA_FIELDS.METHOD, FHIR_METHOD_NAMES.METHOD_DELETE)//)
 
   /**
     * And the BSON queries if there is more than one
@@ -92,9 +92,17 @@ object DocumentManager {
     //Try to find the version within current documents
     getDocumentHelper(MongoDB.getCollection(rtype), id, vid, includingOrExcludingFields, excludeExtraFields) flatMap {
       case Nil =>
-        //If not found and version id is not given, return None
         vid match {
-          case None => Future.apply(None)
+          //If not found and version id is not given, check history it may be deleted
+          case None =>
+            getDocumentHelper(MongoDB.getCollection(rtype, history = true), id, vid, includingOrExcludingFields, excludeExtraFields) map {
+              //If still not found, return none
+              case Nil => None
+              case history if history.head.getString(FHIR_EXTRA_FIELDS.METHOD) == FHIR_METHOD_NAMES.METHOD_DELETE  =>
+                Some(history.head)
+              case _ =>
+                throw new InternalServerException(s"Invalid state for resource history ($rtype) with id $id in the database, the last version should be a delete if it does not exits in current collection!")
+            }
           //Otherwise try to find it within history documents
           case Some(_) =>
             getDocumentHelper(MongoDB.getCollection(rtype, history = true), id, vid, includingOrExcludingFields, excludeExtraFields) map {
@@ -135,6 +143,7 @@ object DocumentManager {
         case Some(ts) =>  coll.find(ts.dbSession, baseQuery)
       }
 
+    query = query.sort(Sorts.descending(s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.LAST_UPDATED}.__ts"))
     //Handle projection
     query = handleProjection(query, includingOrExcludingFields, excludeExtraFields)
 
@@ -150,40 +159,42 @@ object DocumentManager {
     * @param sortingPaths Sorting parameters and sorting direction (negative: descending, positive: ascending)
     * @param includingOrExcludingFields List of to be specifically included or excluded fields in the resulting document, if not given; all document included (true-> include, false -> exclude)
     * @param excludeExtraFields If true exclude extra fields related with version control from the document
-    * @param excludeDeleted If deleted resources are not taken into accouunt in search or not
     * @return Two sequence of documents (matched, includes); First the matched documents for the main query, Second included resources
     */
   def searchDocuments(rtype:String,
                       filter:Option[Bson],
+                      aggFilteringStages:Seq[Bson],
                       count:Int = -1,
                       page:Int= 1,
                       sortingPaths:Seq[(String, Int, Seq[String])] = Seq.empty,
                       includingOrExcludingFields:Option[(Boolean, Set[String])] = None,
-                      excludeExtraFields:Boolean = false,
-                      excludeDeleted:Boolean = true )(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
+                      excludeExtraFields:Boolean = false)(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
 
-    val finalFilter:Option[Bson] = filter match {
-      case None => if(excludeDeleted) Some(isActiveQuery) else None
-      case Some(sfilter) => if(excludeDeleted) Some(and(isActiveQuery, sfilter)) else Some(sfilter)
-    }
+    val needAggregationPipeline =
+      sortingPaths.exists(_._3.length > 1) || //If we have alternative paths for a search parameter, use search by aggregation
+        aggFilteringStages.nonEmpty
 
-    //If we have alternative paths for a search parameter, use search by aggregation
-    if(sortingPaths.exists(_._3.length > 1)){
-      searchDocumentsByAggregation(rtype, finalFilter, count, page, sortingPaths, includingOrExcludingFields, excludeExtraFields)
+    if(needAggregationPipeline){
+      searchDocumentsByAggregation(rtype, filter,aggFilteringStages, count, page, sortingPaths, includingOrExcludingFields, excludeExtraFields)
     }
     //Otherwise run a normal MongoDB find query
     else {
       //Construct query
       var query = transactionSession match {
-        case None => if(finalFilter.isDefined ) MongoDB.getCollection(rtype).find(finalFilter.get) else MongoDB.getCollection(rtype).find()
-        case Some(ts) => if(finalFilter.isDefined )  MongoDB.getCollection(rtype).find(ts.dbSession, finalFilter.get) else MongoDB.getCollection(rtype).find(ts.dbSession)
+        case None => if(filter.isDefined ) MongoDB.getCollection(rtype).find(filter.get) else MongoDB.getCollection(rtype).find()
+        case Some(ts) => if(filter.isDefined )  MongoDB.getCollection(rtype).find(ts.dbSession, filter.get) else MongoDB.getCollection(rtype).find(ts.dbSession)
       }
 
-      //Handle sorting
-      sortingPaths
-        .foreach(sf =>
-          query = query.sort(if (sf._2 > 0) ascending(sf._3.head) else descending(sf._3.head))
-        )
+      //Sort by given params + MongoDB _id to ensure uniqueness for pagination
+      val sortStmt = (sortingPaths :+ ("_id", 1, Seq("_id"))) match {
+        case Seq(sf) => if (sf._2 > 0) ascending(sf._3.head) else descending(sf._3.head)
+        case multiple =>
+          Sorts.orderBy(
+            multiple.map(sf => if (sf._2 > 0) ascending(sf._3.head) else descending(sf._3.head)): _*
+          )
+      }
+
+      query = query.sort(sortStmt)
 
       //If count is given limit the search result
       if (count > 0)
@@ -198,62 +209,131 @@ object DocumentManager {
   }
 
   /**
+   * Search and paginate documents via offset based pagination
+   *
+   * @param rtype                      Type of the FHIR resource
+   * @param filter                     query filter for desired resource
+   * @param count                      limit for # of resources to be returned
+   * @param offset                     Supplied offset (multiple if sorted on multiple fields) and whether to search after this offset (true) or before (false)
+   * @param sortingPaths               Sorting parameters and sorting direction (negative: descending, positive: ascending)
+   * @param includingOrExcludingFields List of to be specifically included or excluded fields in the resulting document, if not given; all document included (true-> include, false -> exclude)
+   * @param excludeExtraFields         If true exclude extra fields related with version control from the document
+   * @return                           Offset for search before, Offset for search after, and the result set
+   */
+  def searchDocumentsWithOffset(rtype: String,
+                                filter: Option[Bson],
+                                filteringStages:Seq[Bson],
+                                count: Int = -1,
+                                offset:Option[(Seq[String],Boolean)],
+                                sortingPaths: Seq[(String, Int, Seq[String])] = Seq.empty,
+                                includingOrExcludingFields: Option[(Boolean, Set[String])] = None,
+                                excludeExtraFields: Boolean = false)(implicit transactionSession: Option[TransactionSession] = None):Future[(Seq[String],Seq[String], Seq[Document])] =  {
+    //Append the offset filter
+    val offsetFilter = offset.map {
+      case (Seq(mongoIdOffset), true) =>
+        Filters.gt(FHIR_COMMON_FIELDS.MONGO_ID, BsonObjectId(mongoIdOffset))
+      case (Seq(mongoIdOffset), false) =>
+        Filters.lt(FHIR_COMMON_FIELDS.MONGO_ID, BsonObjectId(mongoIdOffset))
+      case _ => throw new NotImplementedError("Pagination with offset is only implemented over MongoDB id of resource!")
+    }
+    var finalFilter = filter
+    offsetFilter.foreach(of =>
+      finalFilter = filter.map(f => and(f,of)).orElse(Some(of))
+    )
+
+    //We don't allow sorting for cursor based pagination
+    if (sortingPaths.nonEmpty) {
+      throw new NotImplementedError("Sorting is not implemented for pagination with offset!")
+    } else {
+      val resultsFuture = {
+        //If there are
+        if (filteringStages.nonEmpty) {
+          searchDocumentsByAggregationForOffsetBasedPagination(rtype, finalFilter, filteringStages, count, includingOrExcludingFields, excludeExtraFields)
+        } else {
+          //Construct query
+          var query = transactionSession match {
+            case None => if (finalFilter.isDefined) MongoDB.getCollection(rtype).find(finalFilter.get) else MongoDB.getCollection(rtype).find()
+            case Some(ts) => if (finalFilter.isDefined) MongoDB.getCollection(rtype).find(ts.dbSession, finalFilter.get) else MongoDB.getCollection(rtype).find(ts.dbSession)
+          }
+          //Sort on id
+          query =
+            query
+              .sort(ascending(FHIR_COMMON_FIELDS.MONGO_ID))
+              .limit(count)
+
+          //Handle projection
+          query = handleProjection(query, includingOrExcludingFields, excludeExtraFields, exceptMongoId = true)
+
+          //Execute the query
+          query
+            .toFuture()
+        }
+      }
+
+      resultsFuture
+        .map(docs => {
+          var finalDocs = if (offset.forall(_._2)) docs else docs.reverse
+          val offsetBefore = finalDocs.headOption.map(d => d.getObjectId(FHIR_COMMON_FIELDS.MONGO_ID).toString).toSeq
+          val offsetAfter = finalDocs.lastOption.map(d => d.getObjectId(FHIR_COMMON_FIELDS.MONGO_ID).toString).toSeq
+          finalDocs = if (excludeExtraFields) finalDocs.map(d => d.filter(_._1 == FHIR_COMMON_FIELDS.MONGO_ID)) else finalDocs
+
+          (offsetBefore, offsetAfter, finalDocs)
+        })
+    }
+  }
+
+  /**
    * Searches and finds document(s) according to given query, pagination, sorting parameters on multiple resource types
-   * @param filters                         Mongo Filter constructed for each resource type
+   * @param filters                         Mongo Filter and filtering aggregation phases constructed for each resource type
    * @param count                           Limit for # of resources to be returned
    * @param page                            Page number
    * @param sortingPaths                    Sorting parameters and sorting direction (negative: descending, positive: ascending) for each resource type
    * @param includingOrExcludingFields      List of to be specifically included or excluded fields in the resulting document,
    *                                        if not given; all document included (true-> include, false -> exclude) for each resource type
    * @param excludeExtraFields              If true exclude extra fields related with version control from the document
-   * @param excludeDeleted                  If deleted resources are not taken into accouunt in search or not
    * @param transactionSession
    * @return
    */
   def searchDocumentsFromMultipleCollection(
-                      filters:Map[String, Option[Bson]],
+                      filters:Map[String, (Option[Bson], Seq[Bson])],
                       count:Int = -1,
                       page:Int= 1,
                       sortingPaths:Map[String, Seq[(String, Int, Seq[String])]] = Map.empty,
                       includingOrExcludingFields:Map[String, Option[(Boolean, Set[String])]] = Map.empty,
-                      excludeExtraFields:Boolean = false,
-                      excludeDeleted:Boolean = true )(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
-    //Construct final filters
-    val finalFilters:Map[String, Option[Bson]] = filters.mapValues {
-      case None => if(excludeDeleted) Some(isActiveQuery) else None
-      case Some(sfilter) => if(excludeDeleted) Some(and(isActiveQuery, sfilter)) else Some(sfilter)
-    }
+                      excludeExtraFields:Boolean = false)(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
 
     //Internal method to construct aggregation pipeline for each resource type
-    def constructAggQueryForResourceType(filter:Option[Bson], sortingPaths:Seq[(String, Int, Seq[String])], includingOrExcludingFields:Option[(Boolean, Set[String])]):ListBuffer[Bson] = {
+    def constructAggQueryForResourceType(filter:Option[Bson], filteringStages:Seq[Bson], sortingPaths:Seq[(String, Int, Seq[String])], includingOrExcludingFields:Option[(Boolean, Set[String])]):ListBuffer[Bson] = {
       val aggregations = new ListBuffer[Bson]
       //First, append the match query
       if(filter.isDefined)
         aggregations.append(Aggregates.`match`(filter.get))
+      //Add the filtering stages
+      filteringStages.foreach(s => aggregations.append(s))
 
       if(sortingPaths.nonEmpty) {
         //Then add common sorting field for sort parameters that has multiple alternative paths
-        aggregations.append(sortingPaths.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)) : _*)
+        aggregations.appendAll(sortingPaths.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)))
       }
       //Handle projections (summary and extra fields)
-      if(includingOrExcludingFields.isDefined || excludeExtraFields)
-        aggregations.append(handleProjectionForAggregationSearch(includingOrExcludingFields, excludeExtraFields, Set.empty))
+      handleProjectionForAggregationSearch(includingOrExcludingFields, excludeExtraFields, Set.empty).foreach(prj => aggregations.append(prj))
 
       aggregations
     }
 
     //Construct an aggregation pipeline for each resource type
     val aggregatesForEachResourceType =
-      finalFilters
-      .map(f => f._1 -> constructAggQueryForResourceType(f._2, sortingPaths(f._1), includingOrExcludingFields(f._1)))
+      filters
+      .map(f => f._1 -> constructAggQueryForResourceType(f._2._1, f._2._2, sortingPaths(f._1), includingOrExcludingFields(f._1)))
 
     //We will start from the first resource type
     val firstAggregation = aggregatesForEachResourceType.head
+
     //Then call unionWith operator for others
     val unionWithAggregations:Seq[Bson] =
       aggregatesForEachResourceType
         .tail
-        .map(a => constructUnionWithExpression(a._1, a._2.map(_.toBsonDocument[BsonDocument](classOf[BsonDocument],MongoClientSettings.getDefaultCodecRegistry))))
+        .map(a => constructUnionWithExpression(a._1, a._2.map(_.toBsonDocument[BsonDocument](classOf[BsonDocument],  MongoClientSettings.getDefaultCodecRegistry)).toSeq))
         .toSeq
     //Sorting aggregations
     val sortingAggregations = sortingPaths.head._2.map(sp => Aggregates.sort( if(sp._2 > 0) ascending(s"__sort_${sp._1}") else descending(s"__sort_${sp._1}")))
@@ -275,7 +355,7 @@ object DocumentManager {
       } else Nil
 
     //Merge aggregations
-    val finalAggregations = firstAggregation._2 ++ unionWithAggregations ++ sortingAggregations ++ pagingAggregations ++ finalProjectionAggregation
+    val finalAggregations = (firstAggregation._2 ++ unionWithAggregations ++ sortingAggregations ++ pagingAggregations ++ finalProjectionAggregation).toSeq
     //Execute aggregation pipeline
     transactionSession match {
       case None => MongoDB.getCollection(firstAggregation._1).aggregate(finalAggregations).toFuture()
@@ -283,6 +363,117 @@ object DocumentManager {
     }
   }
 
+
+  /**
+   * Searching documents by aggregation pipeline to handle some complex sorting
+   *
+   * @param rtype                      type of the resource
+   * @param filter                     query filter for desired resource
+   * @param aggPhasesForFiltering      Further aggregation phases for filtering (handling of chaining, reverse chaining or special params like _list)
+   * @param count                      limit for # of resources to be returned
+   * @param page                       page number
+   * @param sortingPaths               Sorting parameters and sorting direction (negative: descending, positive: ascending)
+   * @param includingOrExcludingFields List of to be specifically included or excluded fields in the resulting document, if not given; all document included (true-> include, false -> exclude)
+   * @param excludeExtraFields         If true exclude extra fields related with version control from the document
+   * @return Two sequence of documents (matched, includes); First the matched documents for the main query, Second included resources
+   */
+  def searchDocumentsByAggregation(rtype: String,
+                                   filter: Option[Bson],
+                                   aggPhasesForFiltering:Seq[Bson],
+                                   count: Int = -1,
+                                   page: Int = 1,
+                                   sortingPaths: Seq[(String, Int, Seq[String])] = Seq.empty,
+                                   includingOrExcludingFields: Option[(Boolean, Set[String])] = None,
+                                   excludeExtraFields: Boolean = false)(implicit transactionSession: Option[TransactionSession] = None): Future[Seq[Document]] = {
+    val aggregations = new ListBuffer[Bson]
+
+    //First, append the match query
+    if (filter.isDefined)
+      aggregations.append(Aggregates.`match`(filter.get))
+
+    //Add the phases
+    aggPhasesForFiltering.foreach(p => aggregations.append(p))
+
+
+    //Identify the sorting params that has alternative paths
+    val paramsWithAlternativeSorting =
+      sortingPaths
+        .filter(_._3.length > 1) //Those that have multiple paths
+
+    //Then add common sorting field for sort parameters that has multiple alternative paths
+    aggregations.appendAll(paramsWithAlternativeSorting.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)))
+
+    //Add sorting aggregations
+    val sorts =
+      (sortingPaths :+ ("_id", 1, Seq("_id"))) //Finally sort on MongoDB _id to ensure uniqueness for pagination
+        .map(sp => sp._3.length match {
+          //For single alternative path, sort it
+          case 1 =>
+            if (sp._2 > 0) ascending(sp._3.head) else descending(sp._3.head)
+          //For multiple alternatives, sort against the added field which is based on parameter name
+          case _ =>
+            if (sp._2 > 0) ascending(s"__sort_${sp._1}") else descending(s"__sort_${sp._1}")
+        })
+    if (sorts.nonEmpty)
+      aggregations.append(Aggregates.sort(Sorts.orderBy(sorts: _*)))
+
+
+    //Handle paging parameters
+    if (count != -1) {
+      aggregations.append(Aggregates.skip((page - 1) * count))
+      aggregations.append(Aggregates.limit(count))
+    }
+
+    //Handle projections
+    val extraSortingFieldsToExclude = paramsWithAlternativeSorting.map(sp => s"__sort_${sp._1}")
+    handleProjectionForAggregationSearch(includingOrExcludingFields, excludeExtraFields, extraSortingFieldsToExclude.toSet)
+      .foreach(prj => aggregations.append(prj))
+
+    transactionSession match {
+      case None => MongoDB.getCollection(rtype).aggregate(aggregations.toSeq).toFuture()
+      case Some(ts) => MongoDB.getCollection(rtype).aggregate(ts.dbSession, aggregations.toSeq).toFuture()
+    }
+  }
+
+  /**
+   * Search by aggregation pipeline for offset based pagination
+   *
+   * @param rtype                      type of the resource
+   * @param filter                     query filter for desired resource
+   * @param aggPhasesForFiltering      Further aggregation phases for filtering (handling of chaining, reverse chaining or special params like _list)
+   * @param count                      limit for # of resources to be returned
+   * @param includingOrExcludingFields List of to be specifically included or excluded fields in the resulting document, if not given; all document included (true-> include, false -> exclude)
+   * @param excludeExtraFields         If true exclude extra fields related with version control from the document
+   * @param transactionSession
+   * @return
+   */
+  def searchDocumentsByAggregationForOffsetBasedPagination(rtype: String,
+                                      filter: Option[Bson],
+                                      aggPhasesForFiltering: Seq[Bson],
+                                      count: Int = -1,
+                                      includingOrExcludingFields: Option[(Boolean, Set[String])] = None,
+                                      excludeExtraFields: Boolean = false)(implicit transactionSession: Option[TransactionSession] = None): Future[Seq[Document]] = {
+    val aggregations = new ListBuffer[Bson]
+
+    //First, append the match query
+    if (filter.isDefined)
+      aggregations.append(Aggregates.`match`(filter.get))
+
+    //Add the phases
+    aggPhasesForFiltering.foreach(p => aggregations.append(p))
+
+    if(count != -1) {
+      aggregations.append(Aggregates.sort(Sorts.ascending("_id")))
+      aggregations.append(Aggregates.limit(count))
+    }
+
+    transactionSession match {
+      case None => MongoDB.getCollection(rtype).aggregate(aggregations.toSeq).toFuture()
+      case Some(ts) => MongoDB.getCollection(rtype).aggregate(ts.dbSession, aggregations.toSeq).toFuture()
+    }
+  }
+
+/*
   /**
     * Searching documents by aggregation pipeline to handle some complex sorting
     * @param rtype  type of the resource
@@ -313,18 +504,19 @@ object DocumentManager {
       .filter(_._3.length > 1) //Those that have multiple paths
 
     //Then add common sorting field for sort parameters that has multiple alternative paths
-    aggregations.append(paramsWithAlternativeSorting.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)) : _*)
+    aggregations.appendAll(paramsWithAlternativeSorting.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)))
 
     //Add sorting aggregations
     val sorts =
-      sortingPaths.map(sp => sp._3.length match {
-        //For single alternative path, sort it
-        case 1 =>
-          if(sp._2 > 0) ascending(sp._3.head) else descending(sp._3.head)
-        //For multiple alternatives, sort against the added field which is based on parameter name
-        case _ =>
-          if(sp._2 > 0) ascending(s"__sort_${sp._1}") else descending(s"__sort_${sp._1}")
-      })
+      (sortingPaths :+ ("_id", 1, Seq("_id"))) //Finally sort on MongoDB _id to ensure uniqueness for pagination
+        .map(sp => sp._3.length match {
+          //For single alternative path, sort it
+          case 1 =>
+            if(sp._2 > 0) ascending(sp._3.head) else descending(sp._3.head)
+          //For multiple alternatives, sort against the added field which is based on parameter name
+          case _ =>
+            if(sp._2 > 0) ascending(s"__sort_${sp._1}") else descending(s"__sort_${sp._1}")
+        })
     if(sorts.nonEmpty)
       aggregations.append(Aggregates.sort(Sorts.orderBy(sorts:_*)))
 
@@ -359,10 +551,10 @@ object DocumentManager {
     )*/
 
     transactionSession match {
-      case None => MongoDB.getCollection(rtype).aggregate(aggregations).toFuture()
-      case Some(ts) =>  MongoDB.getCollection(rtype).aggregate(ts.dbSession, aggregations).toFuture()
+      case None => MongoDB.getCollection(rtype).aggregate(aggregations.toSeq).toFuture()
+      case Some(ts) =>  MongoDB.getCollection(rtype).aggregate(ts.dbSession, aggregations.toSeq).toFuture()
     }
-  }
+  }*/
 
 
   /**
@@ -408,25 +600,27 @@ object DocumentManager {
     * @param addedFields All added fields for aggregation
     * @return
     */
-  private def handleProjectionForAggregationSearch(includingOrExcludingFields:Option[(Boolean, Set[String])], excludeExtraFields:Boolean, addedFields:Set[String]):Bson = {
+  private def handleProjectionForAggregationSearch(includingOrExcludingFields:Option[(Boolean, Set[String])], excludeExtraFields:Boolean, addedFields:Set[String]):Option[Bson] = {
     includingOrExcludingFields match {
       //Nothing given, so we include all normal FHIR elements
       case None =>
         //If we exclude the extra fields, exclude them
         if(excludeExtraFields)
-          Aggregates.project(exclude((ONFHIR_EXTRA_FIELDS ++ addedFields).toSeq:_*))
+          Some(Aggregates.project(exclude((ONFHIR_EXTRA_FIELDS ++ addedFields).toSeq:_*)))
+        else if(addedFields.nonEmpty)
+          Some(Aggregates.project(exclude(addedFields.toSeq: _*)))
         else
-          Aggregates.project(exclude(addedFields.toSeq: _*))
+          None  //No need for projection
       //Specific inclusion
       case Some((true, fields)) =>
         //If we don't exclude the extra fields, include them to final inclusion set
         val finalIncludes = if(excludeExtraFields) fields ++ FHIR_MANDATORY_ELEMENTS else fields ++ FHIR_MANDATORY_ELEMENTS ++ ONFHIR_EXTRA_FIELDS
-        Aggregates.project(include(finalIncludes.toSeq :_*))
+        Some(Aggregates.project(include(finalIncludes.toSeq :_*)))
 
       //Specific exclusion
       case Some((false, fields)) =>
         val finalExcludes = if(excludeExtraFields) fields ++ ONFHIR_EXTRA_FIELDS else fields
-        Aggregates.project(exclude((finalExcludes ++ addedFields).toSeq :_*))
+        Some(Aggregates.project(exclude((finalExcludes ++ addedFields).toSeq :_*)))
     }
   }
   /**
@@ -434,26 +628,31 @@ object DocumentManager {
     * @param query Current query
     * @param includingOrExcludingFields Fields to be included or excluded
     * @param excludeExtraFields If true exclude extra fields related with version control from the document
+    * @param exceptMongoId      If true, even if excludeExtraFields is true we include the MongoDB _id field
     * @return Updated query
     */
-  private def handleProjection(query:FindObservable[Document], includingOrExcludingFields:Option[(Boolean, Set[String])], excludeExtraFields:Boolean):FindObservable[Document] = {
+  private def handleProjection(query:FindObservable[Document],
+                               includingOrExcludingFields:Option[(Boolean, Set[String])],
+                               excludeExtraFields:Boolean,
+                               exceptMongoId:Boolean = false):FindObservable[Document] = {
+    val extraFields = if(exceptMongoId) ONFHIR_EXTRA_FIELDS - FHIR_COMMON_FIELDS.MONGO_ID else ONFHIR_EXTRA_FIELDS
     includingOrExcludingFields match {
       //Nothing given, so we include all normal FHIR elements
       case None =>
         //If we exclude the extra fields, exclude them
         if(excludeExtraFields)
-          query.projection(exclude(ONFHIR_EXTRA_FIELDS.toSeq:_*))
+          query.projection(exclude(extraFields.toSeq:_*))
         else
           query
       //Specific inclusion
       case Some((true, fields)) =>
         //If we don't exclude the extra fields, include them to final inclusion set
-        val finalIncludes = if(excludeExtraFields) fields ++ FHIR_MANDATORY_ELEMENTS else fields ++ FHIR_MANDATORY_ELEMENTS ++ ONFHIR_EXTRA_FIELDS
+        val finalIncludes = if(excludeExtraFields) fields ++ FHIR_MANDATORY_ELEMENTS else fields ++ FHIR_MANDATORY_ELEMENTS ++ extraFields
         query.projection(include(finalIncludes.toSeq :_*))
 
       //Specific exclusion
       case Some((false, fields)) =>
-        val finalExcludes = if(excludeExtraFields) fields ++ ONFHIR_EXTRA_FIELDS else fields
+        val finalExcludes = if(excludeExtraFields) fields ++ extraFields else fields
         query.projection(exclude(finalExcludes.toSeq :_*))
     }
   }
@@ -464,27 +663,25 @@ object DocumentManager {
     * @param query Mongo query
     * @return
     */
-  def countDocuments(rtype:String, query:Option[Bson], excludeDeleted:Boolean = true)(implicit transactionSession: Option[TransactionSession] = None): Future[Long] = {
-    getCount(
-      rtype,
-      query
-          .map(q => if(excludeDeleted) and(isActiveQuery, q) else q) match {
-        case None => if(excludeDeleted) Some(isActiveQuery) else None
-        case oth => oth
-      }
-    )
+  def countDocuments(rtype:String, query:Option[Bson], filteringStages:Seq[Bson] = Nil)(implicit transactionSession: Option[TransactionSession] = None): Future[Long] = {
+    if(filteringStages.isEmpty)
+      getCount(
+        rtype,
+        query
+      )
+    else
+      getCountWithAgg(rtype, query, filteringStages, history = false)
   }
 
   /**
    * Count documents in multiple resource types
    * @param queries
-   * @param excludeDeleted
    * @param transactionSession
    * @return
    */
-  def countDocumentsFromMultipleCollections(queries:Map[String, Option[Bson]], excludeDeleted:Boolean = true)(implicit transactionSession: Option[TransactionSession] = None): Future[Long] = {
+  def countDocumentsFromMultipleCollections(queries:Map[String, (Option[Bson], Seq[Bson])])(implicit transactionSession: Option[TransactionSession] = None): Future[Long] = {
     Future
-      .sequence(queries.map(q => countDocuments(q._1, q._2, excludeDeleted)))
+      .sequence(queries.map(q => countDocuments(q._1, q._2._1, q._2._2)))
       .map(counts => counts.sum)
   }
 
@@ -526,6 +723,37 @@ object DocumentManager {
   }
 
   /**
+   * Count documents by using MongoDb aggregation pipeline
+   *
+   * @param rtype              Resource type
+   * @param filter             Filter for query
+   * @param stages             Further filtering stages
+   * @param history            If this search is on history
+   * @param transactionSession Transaction session if exists
+   * @return
+   */
+  private def getCountWithAgg(rtype:String, filter:Option[Bson], stages:Seq[Bson], history:Boolean = false)(implicit transactionSession: Option[TransactionSession] = None): Future[Long] = {
+    val aggregations = new ListBuffer[Bson]
+    //Add filter
+    filter.foreach(f => aggregations.append(Aggregates.`match`(f)))
+    //Add aggregation stages
+    stages.foreach(s => aggregations.append(s))
+    //Count the documents
+    aggregations.append(Aggregates.count())
+
+    val countResult =
+      transactionSession match {
+        case None => MongoDB.getCollection(rtype).aggregate(aggregations.toSeq).toFuture()
+        case Some(ts) => MongoDB.getCollection(rtype).aggregate(ts.dbSession, aggregations.toSeq).toFuture()
+      }
+    //Return the result
+    countResult.map {
+      case Nil => 0L
+      case Seq(r) => r.getInteger("count").toLong
+    }
+  }
+
+  /**
     * Search documents but return their resource ids
     * @param rtype Resource type
     * @param filter Mongo filter
@@ -536,11 +764,12 @@ object DocumentManager {
     */
   def searchDocumentsReturnIds(rtype:String,
                                filter:Bson,
+                               filteringStages:Seq[Bson],
                                count:Int = -1,
                                page:Int= -1,
                                sortingPaths:Seq[(String, Int, Seq[String])] = Seq.empty) (implicit transactionSession: Option[TransactionSession] = None):Future[Seq[String]] = {
 
-    searchDocuments(rtype, Some(filter), count, page, sortingPaths, includingOrExcludingFields = Some(true -> Set(FHIR_COMMON_FIELDS.ID)))
+    searchDocuments(rtype, Some(filter),filteringStages, count, page, sortingPaths, includingOrExcludingFields = Some(true -> Set(FHIR_COMMON_FIELDS.ID)))
       .map(_.map(_.getString(FHIR_COMMON_FIELDS.ID)))
   }
 
@@ -554,7 +783,7 @@ object DocumentManager {
    * @param skip                Number of records to be skipped
    * @return
    */
-  def getHistoricLast(rtype:String,  rid:Option[String], filter:Option[Bson], count:Int = -1, skip:Int = -1):Future[Seq[Document]] = {
+  def getHistoricLast(rtype:String,  rid:Option[String], filter:Option[Bson], filteringStages:Seq[Bson], count:Int = -1, skip:Int = -1):Future[Seq[Document]] = {
     val collection = MongoDB.getCollection(rtype, true)
 
     val finalFilter = andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq)
@@ -562,6 +791,9 @@ object DocumentManager {
 
     //Filter with the query
     finalFilter.foreach(ff => aggregations.append(Aggregates.filter(ff)))
+    //Add the filtering stages
+    filteringStages.foreach(s => aggregations.append(s))
+
     //Sort according to version in descending order
     aggregations.append(Aggregates.sort(descending("meta.versionId")))
     //Group by resource id and get the first for each group (means the biggest version)
@@ -573,7 +805,7 @@ object DocumentManager {
       aggregations.append(Aggregates.limit(count))
 
 
-  collection.aggregate(aggregations).toFuture().map(results =>
+  collection.aggregate(aggregations.toSeq).toFuture().map(results =>
       results.map(r => Document(r.get("first").get.asDocument()))
     )
   }
@@ -585,7 +817,7 @@ object DocumentManager {
    * @param filter              Query itself
    * @return
    */
-  def countHistoricLast(rtype:String,  rid:Option[String], filter:Option[Bson]):Future[Long] = {
+  def countHistoricLast(rtype:String,  rid:Option[String], filter:Option[Bson], filteringStages:Seq[Bson]):Future[Long] = {
     val collection = MongoDB.getCollection(rtype, true)
 
     val finalFilter = andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq)
@@ -593,49 +825,62 @@ object DocumentManager {
 
     //Filter with the query
     finalFilter.foreach(ff => aggregations.append(Aggregates.filter(ff)))
+    //Add the filtering stages
+    filteringStages.foreach(s => aggregations.append(s))
+
     //Sort according to version in descending order
     aggregations.append(Aggregates.sort(descending("meta.versionId")))
     //Group by resource id and get the first for each group (means the biggest version)
     aggregations.append(Aggregates.group("$id", Accumulators.first("first", "$id")))
 
 
-    collection.aggregate(aggregations).toFuture().map(results =>
+    collection.aggregate(aggregations.toSeq).toFuture().map(results =>
       results.length
     )
   }
 
-  def searchHistoricDocumentsWithAt(rtype:String,  rid:Option[String], filter:Option[Bson], count:Int = -1, page:Int = -1):Future[(Long,Seq[Document])] = {
+  /**
+   * Handle the history search with _at parameter
+   * @param rtype
+   * @param rid
+   * @param filter
+   * @param filteringStages
+   * @param count
+   * @param page
+   * @return
+   */
+  def searchHistoricDocumentsWithAt(rtype:String,  rid:Option[String], filter:Option[Bson], filteringStages:Seq[Bson], count:Int = -1, page:Int = -1):Future[(Long,Seq[Document])] = {
     def getIdsOfAllCurrents():Future[Seq[String]] = {
       DocumentManager
-        .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), count, page, includingOrExcludingFields  = Some(true, Set(FHIR_COMMON_FIELDS.ID)), excludeDeleted = false)
+        .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), filteringStages, count, page, includingOrExcludingFields  = Some(true, Set(FHIR_COMMON_FIELDS.ID)))
         .map(docs => docs.map(d => d.getString(FHIR_COMMON_FIELDS.ID)))
     }
 
-    val totalCurrentFuture = DocumentManager.countDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), excludeDeleted = false)
+    val totalCurrentFuture = DocumentManager.countDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), filteringStages)
 
     totalCurrentFuture.flatMap {
       //If all records can be supplied from currents
       case totalCurrent:Long if count * page <= totalCurrent =>
         DocumentManager
-          .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), count, page, excludeDeleted = false)
+          .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), filteringStages, count, page)
           .flatMap(docs => {
             getIdsOfAllCurrents().flatMap(ids =>
               DocumentManager
-                .countHistoricLast(rtype, rid,  if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter)
+                .countHistoricLast(rtype, rid,  if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, filteringStages)
                 .map(totalHistory => (totalCurrent + totalHistory) -> docs)
             )
           })
       //If some of them should be from current some from history
       case totalCurrent:Long if count * page > totalCurrent && count * (page-1) < totalCurrent =>
         DocumentManager
-          .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), count, page, excludeDeleted = false)
+          .searchDocuments(rtype, DocumentManager.andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq), filteringStages, count, page)
           .flatMap(currentDocs => {
             val numOfNeeded = count * page - totalCurrent
             getIdsOfAllCurrents().flatMap(ids =>
               DocumentManager
-                .countHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter)
+                .countHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, filteringStages)
                 .flatMap(totalHistory=>
-                  DocumentManager.getHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, numOfNeeded.toInt).map(historicDocs =>
+                  DocumentManager.getHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, filteringStages, numOfNeeded.toInt).map(historicDocs =>
                     (totalCurrent + totalHistory) -> (currentDocs ++ historicDocs)
                   )
                 )
@@ -645,9 +890,9 @@ object DocumentManager {
         val numToSkip = count * (page-1) - totalCurrent
         getIdsOfAllCurrents().flatMap(ids =>
           DocumentManager
-            .countHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter)
+            .countHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, filteringStages)
             .flatMap(totalHistory =>
-            DocumentManager.getHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, count, numToSkip.toInt).map(historicDocs =>
+            DocumentManager.getHistoricLast(rtype, rid, if(ids.nonEmpty) DocumentManager.andQueries(filter.toSeq :+ nin(FHIR_COMMON_FIELDS.ID, ids:_*)) else  filter, filteringStages, count, numToSkip.toInt).map(historicDocs =>
               (totalCurrent + totalHistory) -> historicDocs
             )
           )
@@ -665,15 +910,32 @@ object DocumentManager {
     * @param page page number
     * @return
     */
-  def searchHistoricDocuments(rtype:String,  rid:Option[String], filter:Option[Bson], count:Int = -1, page:Int = -1)(implicit transactionSession: Option[TransactionSession] = None):Future[(Long,Seq[Document])]  = {
+  def searchHistoricDocuments(rtype:String,  rid:Option[String], filter:Option[Bson], filteringStages:Seq[Bson], count:Int = -1, page:Int = -1)(implicit transactionSession: Option[TransactionSession] = None):Future[(Long,Seq[Document])]  = {
     val finalFilter = andQueries(rid.map(ridQuery).toSeq ++ filter.toSeq)
     val numOfDocs:Future[(Long, Long)] =
       for {
-        totalCurrent <- getCount(rtype, finalFilter)
-        totalHistory <- getCount(rtype, finalFilter, history = true)
+        totalCurrent <- if(filteringStages.isEmpty) getCount(rtype, finalFilter) else getCountWithAgg(rtype, finalFilter, filteringStages)
+        totalHistory <- if(filteringStages.isEmpty)  getCount(rtype, finalFilter, history = true) else getCountWithAgg(rtype, finalFilter, filteringStages, history = true)
       } yield totalCurrent -> totalHistory
 
     numOfDocs.flatMap {
+      //Not found
+      case (0L, 0L) if rid.isDefined =>
+        throw new NotFoundException(Seq(OutcomeIssue(
+          FHIRResponse.SEVERITY_CODES.ERROR,
+          FHIRResponse.OUTCOME_CODES.INVALID,
+          None,
+          Some(s"Resource history for ${rid.get} is not found!"),
+          Nil
+        )))
+      case (0L, 0L) => Future.apply(0L -> Nil)
+      //No current so it must be deleted
+      case (0L, totalHistory) =>
+        //Skip this number of record
+        val skip = count * (page - 1)
+        //Otherwise search the history directly
+        searchHistoricDocumentsHelper(rtype, history = true, finalFilter, filteringStages, count, skip)
+          .map(docs => totalHistory -> docs)
       case (totalCurrent, totalHistory) =>
         val fresults =
           rid match {
@@ -681,11 +943,11 @@ object DocumentManager {
             case Some(_) =>
               //If they want page 1, look also to the current collection for resource type
               if(page == 1)
-                searchHistoricDocumentsHelper(rtype, history = false, finalFilter, count, 0)
+                searchHistoricDocumentsHelper(rtype, history = false, finalFilter,filteringStages, count, 0)
                   .flatMap(currentResults =>
                     //If count is not one or current result is not empty, search also history and merge
                     if(count!=1 || totalCurrent > 0)
-                      searchHistoricDocumentsHelper(rtype, history = true, finalFilter, count-1, 0).map(historyResults =>
+                      searchHistoricDocumentsHelper(rtype, history = true, finalFilter, filteringStages, count-1, 0).map(historyResults =>
                         currentResults ++ historyResults
                       )
                     else
@@ -695,15 +957,15 @@ object DocumentManager {
                 //Skip this number of record
                 val skip = count * (page-1) - 1
                 //Otherwise search the history directly
-                searchHistoricDocumentsHelper(rtype, history = true, finalFilter, count, skip)
+                searchHistoricDocumentsHelper(rtype, history = true, finalFilter,filteringStages, count, skip)
               }
             //If history interaction is executed on type level
             case None =>
-              searchHistoricDocumentsHelper(rtype, history = false, finalFilter, count, count * (page-1)).flatMap { cresults =>
+              searchHistoricDocumentsHelper(rtype, history = false, finalFilter,filteringStages, count, count * (page-1)).flatMap { cresults =>
                   if(count * page > totalCurrent) {
                     var skip = count * (page-1) - totalCurrent
                     if(skip < 0) skip = 0
-                    searchHistoricDocumentsHelper(rtype, history = true, finalFilter, count - cresults.length, skip.toInt).map { hresults =>
+                    searchHistoricDocumentsHelper(rtype, history = true, finalFilter,filteringStages, count - cresults.length, skip.toInt).map { hresults =>
                       cresults ++ hresults
                     }
                   } else {
@@ -725,51 +987,76 @@ object DocumentManager {
     * @param skip          Skip this number of record
     * @return
     */
-  private def searchHistoricDocumentsHelper(rtype:String, history:Boolean,  finalFilter:Option[Bson], count:Int, skip:Int)(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
-    val collection = MongoDB.getCollection(rtype, history)
-    //Construct query
-    var query = transactionSession match {
-      case None =>
-        finalFilter
-          .map(f => collection.find(f))
-          .getOrElse(collection.find())
-      case Some(ts) =>
-        finalFilter
-          .map(f => collection.find(ts.dbSession, f))
-          .getOrElse(collection.find(ts.dbSession))
+  private def searchHistoricDocumentsHelper(rtype:String, history:Boolean,  finalFilter:Option[Bson], filteringStages:Seq[Bson], count:Int, skip:Int)(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
+    if(filteringStages.nonEmpty)
+      searchHistoricDocumentsHelperWithAgg(rtype, history, finalFilter, filteringStages, count, skip)
+    else {
+      val collection = MongoDB.getCollection(rtype, history)
+      //Construct query
+      var query = transactionSession match {
+        case None =>
+          finalFilter
+            .map(f => collection.find(f))
+            .getOrElse(collection.find())
+        case Some(ts) =>
+          finalFilter
+            .map(f => collection.find(ts.dbSession, f))
+            .getOrElse(collection.find(ts.dbSession))
+      }
+
+
+      //If count is given limit the search result
+      if (count > 0)
+        query = query.skip(skip).limit(count)
+
+      //Exclude extra params
+      query = query.projection(exclude(FHIR_COMMON_FIELDS.MONGO_ID))
+
+      //Sort by last updated and version id
+      val LAST_UPDATED = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.LAST_UPDATED}"
+      val VERSION_ID = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.VERSION_ID}"
+      query = query.sort(descending(LAST_UPDATED, VERSION_ID))
+
+      //Execute the query
+      query.toFuture()
     }
-
-
-    //If count is given limit the search result
-    if(count > 0)
-      query = query.skip(skip).limit(count)
-
-    //Exclude extra params
-    query = query.projection(exclude(FHIR_COMMON_FIELDS.MONGO_ID))
-
-    //Sort by last updated and version id
-    val LAST_UPDATED = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.LAST_UPDATED}"
-    val VERSION_ID   = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.VERSION_ID}"
-    query = query.sort(descending(LAST_UPDATED, VERSION_ID))
-
-    //Execute the query
-    query.toFuture()
   }
 
   /**
-    * Returns a boolean future value for the existence of a resource with given id and type
-    *
-    * @param rtype type of the resource
-    * @param id id of the resource
-    * @return a future boolean value for the existence of the resource
-    */
-  def documentExists(rtype:String, id:String) : Future[Boolean] = {
-    val collection = MongoDB.getCollection(rtype)
-    collection
-      .countDocuments(and(ridQuery(id), isActiveQuery))
-      .head()
-      .map(count => count > 0) //check if count of the given resource is greater than 0
+   * Search helper for historic or current via MongoDB aggregation pipeline
+   * @param rtype       Resource type
+   * @param history     Is search on history instances
+   * @param finalFilter Final query if exist
+   * @param count       Pagination count
+   * @param skip        Skip this number of record
+   * @param transactionSession
+   * @return
+   */
+  private def searchHistoricDocumentsHelperWithAgg(rtype:String, history:Boolean,  finalFilter:Option[Bson], filteringStages:Seq[Bson], count:Int, skip:Int)(implicit transactionSession: Option[TransactionSession] = None):Future[Seq[Document]] = {
+    val aggregations = new ListBuffer[Bson]
+    //Set the query
+    finalFilter.foreach(f => aggregations.append(Aggregates.`match`(f)))
+    //Add the filtering stages
+    filteringStages.foreach(s => aggregations.append(s))
+
+    if(count > 0) {
+      aggregations.append(Aggregates.skip(skip))
+      aggregations.append(Aggregates.limit(count))
+    }
+    //Exclude extra params
+    aggregations.append(Aggregates.project(Projections.exclude(FHIR_COMMON_FIELDS.MONGO_ID)))
+
+    //Sort by last updated and version id
+    val LAST_UPDATED = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.LAST_UPDATED}"
+    val VERSION_ID = s"${FHIR_COMMON_FIELDS.META}.${FHIR_COMMON_FIELDS.VERSION_ID}"
+    aggregations.append(Aggregates.sort(Sorts.descending(LAST_UPDATED, VERSION_ID)))
+
+    transactionSession match {
+      case None => MongoDB.getCollection(rtype, history).aggregate(aggregations.toSeq).toFuture()
+      case Some(ts) =>MongoDB.getCollection(rtype, history).aggregate(ts.dbSession, aggregations.toSeq).toFuture()
+    }
   }
+
 
   /**
     * Inserts the given document into a appropriate collection
@@ -777,7 +1064,7 @@ object DocumentManager {
     * @param document document to be inserted
     * @return a future indicating the completion of insert operation
     */
-  def insertDocument(rtype:String, document:Document)(implicit transactionSession: Option[TransactionSession] = None):Future[Completed] = {
+  def insertDocument(rtype:String, document:Document)(implicit transactionSession: Option[TransactionSession] = None):Future[InsertOneResult] = {
     transactionSession match {
       //Normal execution
       case None =>
@@ -802,11 +1089,32 @@ object DocumentManager {
     * @return
     */
   def insertDocuments(rtype:String, documents:Seq[Document], ordered:Boolean = false):Future[Seq[BulkWriteUpsert]] = {
-    MongoDB.
-      getCollection(rtype)
+    MongoDB
+      .getCollection(rtype)
       .bulkWrite(documents.map(d => new InsertOneModel[Document](d)), BulkWriteOptions.apply().ordered(ordered))
       .toFuture()
-      .map(br => br.getUpserts.asScala)
+      .map(br => br.getUpserts.asScala.toSeq)
+  }
+
+  /**
+   * Insert or update given documents
+   * @param rtype       Resource type
+   * @param documents   Resource id if upsert and the document
+   * @param ordered     Whether order is important
+   * @return
+   */
+  def upsertDocuments(rtype:String, documents:Seq[(Option[String], Document)], ordered:Boolean = false):Future[(Int, Int)] = {
+    val operations =
+      documents.map {
+        case (Some(id), d) => new ReplaceOneModel[Document](Filters.eq("id", id), d, new ReplaceOptions().upsert(true))
+        case (None, d) => new InsertOneModel[Document](d)
+     }
+
+    MongoDB
+      .getCollection(rtype)
+      .bulkWrite(operations, BulkWriteOptions.apply().ordered(ordered))
+      .toFuture()
+      .map(br => br.getInsertedCount -> br.getModifiedCount)
   }
 
   /**
@@ -817,7 +1125,7 @@ object DocumentManager {
     * @param newDocumentOrDeleted New version of document or status code for deletion
     * @return
     */
-  def insertNewVersion(rtype:String, rid:String, newDocumentOrDeleted:Either[Document, (String, Instant)], oldDocument:(Long, Document), shardQuery:Option[Bson] = None)(implicit transactionSession: Option[TransactionSession] = None):Future[Completed] = {
+  def insertNewVersion(rtype:String, rid:String, newDocument:Document, oldDocument:(Long, Document), shardQuery:Option[Bson] = None)(implicit transactionSession: Option[TransactionSession] = None):Future[Unit] = {
     val needTransaction = transactionSession.isEmpty && OnfhirConfig.mongoUseTransaction
     //Create a transaction session if we support it but it is not part of a transaction
     val tempTransaction =
@@ -827,16 +1135,17 @@ object DocumentManager {
         .flatMap {
           case false =>
             //Abort the transaction, if any
-            val transactionFinalize = if(needTransaction)
-              tempTransaction.get.abort()
-            else
-              Future.apply(Completed())
+            val transactionFinalize =
+              if(needTransaction)
+                tempTransaction.get.abort()
+              else
+                Future.apply(())
             transactionFinalize.map(_ => {
               //Schedule a check on persistency in case there is a invalid state, and we don't support Mongo transactions
               if(!OnfhirConfig.mongoUseTransaction)
                 DBConflictManager.scheduleCheckAndCleanupForHistory(rtype, rid, "" + oldDocument._1)
               //Throw 409 Conflict exception
-              throw throw new ConflictException(
+              throw new ConflictException(
                 OutcomeIssue(
                   FHIRResponse.SEVERITY_CODES.ERROR,
                   FHIRResponse.OUTCOME_CODES.TRANSIENT,
@@ -848,16 +1157,83 @@ object DocumentManager {
             })
           //If everything is fine, upsert the new version to current
           case true =>
-            (newDocumentOrDeleted match {
-              case Left(newDocument) => replaceCurrent(rtype, rid, newDocument, shardQuery)(tempTransaction)
-              case Right((sc, lastModified)) => deleteCurrent(rtype, rid, sc, oldDocument._1 + 1, lastModified, shardQuery)
-            }).flatMap( _ =>
-              if(needTransaction)
-                tempTransaction.get.commit()
-              else
-                Future.apply(Completed())
-            )
+             replaceCurrent(rtype, rid, newDocument, shardQuery)(tempTransaction)
+              .flatMap( _ =>
+                if(needTransaction)
+                  tempTransaction.get.commit().map(_ => ())
+                else
+                  Future.apply(())
+              )
         }
+  }
+
+  /**
+   * Delete the current resource given with id and push the old version and its deleted version (populated with deletion metadata)
+   * to history at the same time
+   * @param rtype                 FHIR resource type
+   * @param rid                   FHIR Resource id
+   * @param deleted               Version of current resource, current version of resource, and populated with deleted metadata
+   * @param shardQuery            If sharding is enabled the shard query
+   * @param transactionSession    Transaction session if this is already part of a transaction
+   * @return
+   */
+  def deleteCurrentAndMoveToHistory(rtype:String, rid:String, deletedVersion:Long, currentVersion:Document, withDeletionMetadata:Document,  shardQuery:Option[Bson] = None)(implicit transactionSession: Option[TransactionSession] = None):Future[Unit] = {
+    val needTransaction = transactionSession.isEmpty && OnfhirConfig.mongoUseTransaction
+    //Create a transaction session if we support it but it is not part of a transaction
+    val tempTransaction =
+      if (needTransaction) Some(new TransactionSession(UUID.randomUUID().toString)) else transactionSession
+
+    insertOldDocumentToHistory(rtype, rid, deletedVersion, currentVersion)(tempTransaction) //If there is old version, push it to history
+      .flatMap {
+        case false => abortTransactionDueToConcurrentAccess(needTransaction, tempTransaction, rtype, rid, deletedVersion)
+        //If everything is fine, push also the deleted version to history
+        case true =>
+          insertOldDocumentToHistory(rtype, rid, deletedVersion + 1, withDeletionMetadata)
+            .flatMap {
+              case false => abortTransactionDueToConcurrentAccess(needTransaction, tempTransaction, rtype, rid, deletedVersion + 1)
+              case true =>
+                deleteCurrent(rtype, rid, shardQuery)
+            }
+            .flatMap(_ =>
+              if (needTransaction)
+                tempTransaction.get.commit().map(_ => ())
+              else
+                Future.apply(())
+            )
+      }
+  }
+
+  /**
+   * Abort the transaction due to concurrent access
+   * @param needTransaction   If we are using MongoDB transaction
+   * @param tempTransaction   Transaction session
+   * @param rtype             Resource type
+   * @param rid               Resource id
+   * @param version           Version of resource
+   * @return
+   */
+  private def abortTransactionDueToConcurrentAccess(needTransaction:Boolean, tempTransaction:Option[TransactionSession], rtype:String, rid:String, version:Long) = {
+    //Abort the transaction, if any
+    val transactionFinalize =
+      if (needTransaction)
+        tempTransaction.get.abort()
+      else
+        Future.apply(())
+    transactionFinalize.map(_ => {
+      //Schedule a check on persistency in case there is a invalid state, and we don't support Mongo transactions
+      if (!OnfhirConfig.mongoUseTransaction)
+        DBConflictManager.scheduleCheckAndCleanupForHistory(rtype, rid, "" + version)
+      //Throw 409 Conflict exception
+      throw new ConflictException(
+        OutcomeIssue(
+          FHIRResponse.SEVERITY_CODES.ERROR,
+          FHIRResponse.OUTCOME_CODES.TRANSIENT,
+          None,
+          Some(s"Concurrent update on resource $rid, another interaction is currently overriding the resource! Please try again after a few seconds..."),
+          Nil
+        )
+      )
+    })
   }
 
   /**
@@ -916,34 +1292,36 @@ object DocumentManager {
     * Mark the current version of a resource as deleted
     * @param rtype              Resource type
     * @param rid                Resource id
-    * @param sc                 Status code for deletion
-    * @param newVersion         New version number for deletion
     * @param transactionSession Transaction session
     * @return
     */
-  def deleteCurrent(rtype:String, rid:String, sc:String, newVersion:Long, lastModified:Instant, shardQuery:Option[Bson])(implicit transactionSession: Option[TransactionSession] = None):Future[Boolean] = {
+  def deleteCurrent(rtype:String, rid:String, shardQuery:Option[Bson])(implicit transactionSession: Option[TransactionSession] = None):Future[Boolean] = {
     val collection = MongoDB.getCollection(rtype)
     val baseQuery = equal(FHIR_COMMON_FIELDS.ID, rid)
     val query = shardQuery.map(sq => and(sq,  baseQuery)).getOrElse(baseQuery)
 
     collection
-      .updateOne(
+      .deleteOne(
+        query
+      )
+      /*.updateOne(
         query,
         Updates.combine(
           //Set the new version id
           Updates.set(FHIR_COMMON_FIELDS.META + "." +FHIR_COMMON_FIELDS.VERSION_ID, ""+newVersion),
           //Set the last update time
           Updates.set(FHIR_COMMON_FIELDS.META + "." +FHIR_COMMON_FIELDS.LAST_UPDATED,
-            BsonTransformer.createBsonTimeObject(DateTimeUtil.serializeInstant(lastModified))
+            OnFhirBsonTransformer.createBsonTimeObject(DateTimeUtil.serializeInstant(lastModified))
           ),
           //Set the status code
           Updates.set(FHIR_EXTRA_FIELDS.STATUS_CODE, sc),
           //Set method as delete
           Updates.set(FHIR_EXTRA_FIELDS.METHOD, FHIR_METHOD_NAMES.METHOD_DELETE),
         )
-      )
+      )*/
       .toFuture()
-      .map(updateResult => updateResult.getModifiedCount == 1)
+      //.map(updateResult => updateResult.getModifiedCount == 1)
+      .map(deleteResult => deleteResult.getDeletedCount == 1)
   }
 /*
   /**
@@ -999,6 +1377,7 @@ object DocumentManager {
    */
   def searchLastOrFirstNByAggregation(rtype:String,
                                filter:Option[Bson],
+                               filteringStages:Seq[Bson],
                                lastOrFirstN:Int = -1,
                                sortingPaths:Seq[(String, Seq[String])] = Seq.empty,
                                groupByExpressions:Seq[(String, BsonValue)],
@@ -1009,6 +1388,8 @@ object DocumentManager {
     //First, append the match query
     if(filter.isDefined)
       aggregations.append(Aggregates.`match`(filter.get))
+    //Add the further filtering stages if exist
+    filteringStages.foreach(s => aggregations.append(s))
 
     val spaths = sortingPaths.map(s => (s._1, if(lastOrFirstN < 0) -1 else 1, s._2))
 
@@ -1016,7 +1397,7 @@ object DocumentManager {
     val paramsWithAlternativeSorting = spaths.filter(_._3.length > 1) //Those that have multiple paths
 
     //Then add common sorting field for sort parameters that has multiple alternative paths
-    aggregations.append(paramsWithAlternativeSorting.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)) : _*)
+    aggregations.appendAll(paramsWithAlternativeSorting.map(sp => addFieldAggregationForParamWithAlternativeSorting(sp)))
 
     //Add sorting aggregations
     spaths.foreach(sp => sp._3.length match {
@@ -1030,7 +1411,8 @@ object DocumentManager {
 
     //Handle projections
     val extraSortingFieldsToExclude = paramsWithAlternativeSorting.map(sp => s"__sort_${sp._1}")
-    aggregations.append(handleProjectionForAggregationSearch(includingOrExcludingFields, excludeExtraFields, extraSortingFieldsToExclude.toSet))
+    handleProjectionForAggregationSearch(includingOrExcludingFields, excludeExtraFields, extraSortingFieldsToExclude.toSet)
+      .foreach(prj => aggregations.append(prj))
 
     //Merge the expressions into single groupBy expression
     val groupByExpr:Document = Document.apply(groupByExpressions)
@@ -1047,7 +1429,7 @@ object DocumentManager {
 
     MongoDB
       .getCollection(rtype)
-      .aggregate(aggregations)  //run the aggregation pipeline
+      .aggregate(aggregations.toSeq)  //run the aggregation pipeline
       .allowDiskUse(true) //these aggregations may not fit into memory restrictions defined by mongo
       .toFuture()
       .map(results =>
@@ -1055,7 +1437,7 @@ object DocumentManager {
           .map(d =>
             if(Math.abs(lastOrFirstN)> 1)
               Document(d.get[BsonDocument]("_id").get) ->
-                d.get[BsonArray]("bucket").get.getValues.asScala.map(v => Document(v.asInstanceOf[BsonDocument]))
+                d.get[BsonArray]("bucket").get.getValues.asScala.map(v => Document(v.asInstanceOf[BsonDocument])).toSeq
             else
               Document(d.get[BsonDocument]("_id").get) -> d.get[BsonDocument]("first").toSeq.map(Document(_))
           )

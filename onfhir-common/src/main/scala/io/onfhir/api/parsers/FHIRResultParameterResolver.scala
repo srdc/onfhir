@@ -2,14 +2,13 @@ package io.onfhir.api.parsers
 
 import io.onfhir.api._
 import io.onfhir.api.model.Parameter
-import io.onfhir.config.FhirConfigurationManager.fhirConfig
-import io.onfhir.config.OnfhirConfig
+import io.onfhir.config.{FhirServerConfig, OnfhirConfig}
 import io.onfhir.exception.{InvalidParameterException, UnsupportedParameterException}
 
 /**
-  * Utilty class to resolve several Result parameters
+  * Utility class to resolve several FHIR Result parameters within search
   */
-object FHIRResultParameterResolver {
+class FHIRResultParameterResolver(fhirConfig:FhirServerConfig) {
   /**
     * Handle FHIR _sort parameters and return (param name, sorting direction, List of alternative paths and target types)
     * @param resultParameters Given result category parameters
@@ -50,7 +49,7 @@ object FHIRResultParameterResolver {
 
   /**
     * Handle FHIR _elements parameter
-    * @param resultParameters
+    * @param resultParameters Given result parameters
     * @return
     */
   def resolveElementsParameter(resultParameters:List[Parameter]):Set[String] = {
@@ -62,11 +61,11 @@ object FHIRResultParameterResolver {
   }
 
   /**
-    * Resolve FHIR _page and _count parameter
-    * @param resultParameters
+    * Resolve FHIR _count and pagination parameters; either _page or _searchafter or _searchbefore
+    * @param resultParameters Given result parameters
     * @return page -> count
     */
-  def resolveCountPageParameters(resultParameters:List[Parameter]):(Int, Int) = {
+  def resolveCountPageParameters(resultParameters:List[Parameter]):(Int, Either[Int, (Seq[String], Boolean)]) = {
     val count =
       resultParameters
         .find(_.name == FHIR_SEARCH_RESULT_PARAMETERS.COUNT)
@@ -78,24 +77,39 @@ object FHIRResultParameterResolver {
       .map(_.valuePrefixList.head._2.toInt)
       .getOrElse(1)
 
-    page -> count
+    val offset =
+      resultParameters
+        .find(r => r.name == FHIR_SEARCH_RESULT_PARAMETERS.SEARCH_AFTER || r.name == FHIR_SEARCH_RESULT_PARAMETERS.SEARCH_BEFORE)
+        .map(p => p.valuePrefixList.map(_._2) -> (p.name == FHIR_SEARCH_RESULT_PARAMETERS.SEARCH_AFTER))
+
+
+    OnfhirConfig.fhirDefaultPagination match {
+      case "page" =>
+        offset match {
+          case Some(o) => count -> Right(o)
+          case None => count -> Left(page)
+        }
+      case "offset" =>
+        count -> Right(offset.getOrElse(Seq("") -> true))
+    }
   }
 
   /**
     * Reolve _total parameter
-    * @param resultParameters
+    * @param resultParameters Given result parameters
     * @return If client needs total number or not
     */
   def resolveTotalParameter(resultParameters:List[Parameter]):Boolean = {
     resultParameters
       .find(_.name == FHIR_SEARCH_RESULT_PARAMETERS.TOTAL)
-      .forall(_.valuePrefixList.head._2 != "none")
+      .map(_.valuePrefixList.head._2)
+      .getOrElse(OnfhirConfig.fhirDefaultSearchTotalHandling) != "none"
   }
 
   /**
     * Resolve sumamary parameter
-    * @param rtype
-    * @param summary
+    * @param rtype  FHIR resource type
+    * @param summary  Summary statement
     * @return
     */
   def resolveSummary(rtype:String, summary:String):Option[(Boolean, Set[String])] = {

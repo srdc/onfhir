@@ -6,12 +6,12 @@ import akka.http.scaladsl.server.Directives._
 import io.onfhir.Onfhir
 import io.onfhir.api.FHIR_HTTP_OPTIONS
 import io.onfhir.api.model.FHIRRequest
-import io.onfhir.api.util.FHIRUtil
+import io.onfhir.api.util.{FHIRServerUtil, FHIRUtil}
 import io.onfhir.server.ErrorHandler.fhirErrorHandler
 import io.onfhir.server.FHIRRejectionHandler.fhirRejectionHandler
-import io.onfhir.audit.AuditManager
+import io.onfhir.audit.{AuditManager, RequestLogManager}
 import io.onfhir.authz.{AuthManager, AuthzConfigurationManager}
-import io.onfhir.config.OnfhirConfig
+import io.onfhir.config.{FhirConfigurationManager, OnfhirConfig}
 import io.onfhir.server.CORSHandler
 
 /**
@@ -40,7 +40,7 @@ trait FHIREndpoint
     */
   private def transformHeaders(resolvedMediaRange:MediaRange)(req:HttpRequest):HttpRequest = {
     val headers = req.headers.filter(_.name != "Accept") :+ Accept.apply(resolvedMediaRange)
-    req.copy(req.method, req.uri, headers, req.entity, req.protocol)
+    req.withHeaders(headers)
   }
 
   /**
@@ -52,13 +52,13 @@ trait FHIREndpoint
     pathPrefix(OnfhirConfig.baseUri) {
       corsHandler {
         parameters(FHIR_HTTP_OPTIONS.FORMAT.?) { format: Option[String] =>
-          optionalHeaderValueByType[Accept](()) { acceptHeader: Option[Accept] =>
-            optionalHeaderValueByType[`Content-Type`](()) { contentType: Option[`Content-Type`] =>
-              optionalHeaderValueByType[`X-Forwarded-For`](()) { xForwardedFor =>
-                optionalHeaderValueByType[`X-Forwarded-Host`](()) { xForwardedHost =>
+          optionalHeaderValueByType(Accept) { acceptHeader: Option[Accept] =>
+            optionalHeaderValueByType(`Content-Type`) { contentType: Option[`Content-Type`] =>
+              optionalHeaderValueByType(`X-Forwarded-For`) { xForwardedFor =>
+                optionalHeaderValueByType(`X-Forwarded-Host`) { xForwardedHost =>
                   optionalHeaderValueByName("X-Intermediary") { xIntermediary =>
                     optionalHeaderValueByName("X-Request-Id") { xRequestId =>
-                      FHIRUtil.resolveResponseMediaRange(format, contentType, acceptHeader.map(_.mediaRanges).getOrElse(Seq.empty)) match {
+                      FhirConfigurationManager.fhirServerUtil.resolveResponseMediaRange(format, contentType, acceptHeader.map(_.mediaRanges).getOrElse(Seq.empty)) match {
                         //If we cannot find any Media Range to respond
                         case None => complete(HttpResponse.apply(StatusCodes.NotAcceptable))
                         case Some(resolvedMediaRange) =>
@@ -76,22 +76,24 @@ trait FHIREndpoint
                                 ).setId(xRequestId) //Set the identifier of the request
                               //Resolve Token/Auth/Authz context
                               AuthManager.authenticate() { authContext =>
-                                //Audit the interaction when result is available
-                                AuditManager.audit(fhirRequest, authContext._1, authContext._2) {
-                                  //Handle any exception with our own directive (See details in ErrorHandler)
-                                  handleExceptions(fhirErrorHandler(fhirRequest)) {
-                                    //Handle any rejection with our own directive (See details in FHIRRejectionHandler)
-                                    handleRejections(fhirRejectionHandler(fhirRequest)) {
-                                      //Merge all routes, ORDER IS IMPORTANT among same HTTP methods as they are merged as OR !!!!
-                                      var routes =
-                                        createRoute(fhirRequest, authContext) ~ updateRoute(fhirRequest, authContext) ~ deleteRoute(fhirRequest, authContext) ~ historyRoute(fhirRequest, authContext) ~ readRoute(fhirRequest, authContext) ~ searchRoute(fhirRequest, authContext) ~ compartmentSearchRoute(fhirRequest, authContext) ~ patchRoute(fhirRequest, authContext) ~ batchRoute(fhirRequest, authContext) ~ operationRoute(fhirRequest, authContext)
-                                      //Add the external service routes
-                                      Onfhir.apply().externalRoutes.foreach(er => routes = routes ~ er(fhirRequest, authContext))
-                                      //Append the security route if our server is secure
-                                      if (OnfhirConfig.authzConfig.isSecure())
-                                        routes ~ securityRoute
-                                      else
-                                        routes
+                                RequestLogManager.logRequest(fhirRequest) {
+                                  //Audit the interaction when result is available
+                                  AuditManager.audit(fhirRequest, authContext._1, authContext._2) {
+                                    //Handle any exception with our own directive (See details in ErrorHandler)
+                                    handleExceptions(fhirErrorHandler(fhirRequest)) {
+                                      //Handle any rejection with our own directive (See details in FHIRRejectionHandler)
+                                      handleRejections(fhirRejectionHandler(fhirRequest)) {
+                                        //Merge all routes, ORDER IS IMPORTANT among same HTTP methods as they are merged as OR !!!!
+                                        var routes =
+                                          createRoute(fhirRequest, authContext) ~ updateRoute(fhirRequest, authContext) ~ deleteRoute(fhirRequest, authContext) ~ historyRoute(fhirRequest, authContext) ~ readRoute(fhirRequest, authContext) ~ searchRoute(fhirRequest, authContext) ~ compartmentSearchRoute(fhirRequest, authContext) ~ patchRoute(fhirRequest, authContext) ~ batchRoute(fhirRequest, authContext) ~ operationRoute(fhirRequest, authContext)
+                                        //Add the external service routes
+                                        Onfhir.apply().externalRoutes.foreach(er => routes = routes ~ er(fhirRequest, authContext))
+                                        //Append the security route if our server is secure
+                                        if (OnfhirConfig.authzConfig.isSecure())
+                                          routes ~ securityRoute
+                                        else
+                                          routes
+                                      }
                                     }
                                   }
                                 }

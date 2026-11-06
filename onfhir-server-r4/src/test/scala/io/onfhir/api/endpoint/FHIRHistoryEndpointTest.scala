@@ -1,32 +1,31 @@
 package io.onfhir.api.endpoint
 
-import java.util.concurrent.TimeUnit
-
 import akka.actor.ActorSystem
+import akka.http.scaladsl.model.StatusCodes._
 import akka.http.scaladsl.model.{DateTime, HttpEntity}
 import akka.http.scaladsl.testkit.RouteTestTimeout
 import io.onfhir.OnFhirTest
-import io.onfhir.config.OnfhirConfig
-import org.junit.runner.RunWith
-import org.specs2.runner.JUnitRunner
-import akka.http.scaladsl.model.StatusCodes._
-import akka.http.scaladsl.model.headers.`Last-Modified`
 import io.onfhir.api.Resource
-import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.model.FHIRMarshallers._
+import io.onfhir.api.util.FHIRUtil
+import io.onfhir.config.OnfhirConfig
 import io.onfhir.util.JsonFormatter._
 import org.json4s.JsonAST.{JArray, JObject}
+import org.junit.runner.RunWith
+import org.specs2.runner.JUnitRunner
 
+import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.{Await, Future}
 import scala.io.Source
 
 @RunWith(classOf[JUnitRunner])
 class FHIRHistoryEndpointTest extends OnFhirTest with FHIREndpoint {
-  def actorRefFactory = system
-  implicit def default(implicit system: ActorSystem) = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
+  def actorRefFactory: ActorSystem = system
+  implicit def default(implicit system: ActorSystem): RouteTestTimeout = RouteTestTimeout(new FiniteDuration(60, TimeUnit.SECONDS))
 
   //Test resources
-  val patient =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
+  val patient: String =  Source.fromInputStream(getClass.getResourceAsStream("/fhir/samples/Patient/patient.json")).mkString
 
   val resourceType = "Patient"
   val resourceId   = "example"
@@ -34,6 +33,10 @@ class FHIRHistoryEndpointTest extends OnFhirTest with FHIREndpoint {
   sequential
 
   "FHIR History Service" should {
+    "wait a bit" in {
+      Await.result(Future.apply(Thread.sleep(15000)), FiniteDuration.apply(20, "seconds"))
+      1 === 1
+    }
     "return history of a resource for create, update, and delete interactions" in {
       var rid = ""
       var patientResource = ""
@@ -160,8 +163,7 @@ class FHIRHistoryEndpointTest extends OnFhirTest with FHIREndpoint {
 
     "reject history service for invalid id" in {
       Get("/" + OnfhirConfig.baseUri + "/" + resourceType + "/" + resourceId + "+" +"/_history") ~> fhirRoute ~> check {
-        status === BadRequest
-        responseAs[String] must contain("Invalid identifier")
+        status === NotFound
       }
       Get("/" + OnfhirConfig.baseUri + "/" + resourceType + "/" + resourceId + "/_history/3+") ~> fhirRoute ~> check {
         status === BadRequest

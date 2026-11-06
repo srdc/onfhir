@@ -2,12 +2,12 @@ package io.onfhir.api.endpoint
 
 import akka.http.scaladsl.server.Directives._
 import akka.http.scaladsl.server.Route
-import io.onfhir.api.{Resource, FHIR_HTTP_OPTIONS}
+import io.onfhir.api.{FHIR_HTTP_OPTIONS, RESOURCE_TYPE_REGEX, Resource}
 import io.onfhir.api.model.FHIRRequest
 import io.onfhir.api.model.FHIRMarshallers._
 import io.onfhir.api.service.FHIRCreateService
 import io.onfhir.authz.{AuthContext, AuthzContext, AuthzManager}
-import io.onfhir.config.OnfhirConfig
+import io.onfhir.config.FhirConfigurationManager.authzManager
 
 
 trait FHIRCreateEndpoint {
@@ -21,7 +21,7 @@ trait FHIRCreateEndpoint {
     */
   def createRoute(fhirRequest: FHIRRequest, authContext: (AuthContext, Option[AuthzContext])): Route = {
     post {
-      pathPrefix(Segment) { _type =>
+      pathPrefix(RESOURCE_TYPE_REGEX) { _type =>
         pathEndOrSingleSlash {
           optionalHeaderValueByName(FHIR_HTTP_OPTIONS.IF_NONE_EXIST) { ifNoneExist => //for version-aware updates
             optionalHeaderValueByName(FHIR_HTTP_OPTIONS.PREFER) { prefer =>
@@ -31,7 +31,7 @@ trait FHIRCreateEndpoint {
                 //Put the content into the FHIR Request
                 fhirRequest.resource = Some(resource)
                 //Authorize the interaction
-                AuthzManager.authorize(authContext._2, fhirRequest) {
+                authzManager.authorize(authContext._2, fhirRequest) {
                   //Complete the request
                   complete {
                     new FHIRCreateService().executeInteraction(fhirRequest)

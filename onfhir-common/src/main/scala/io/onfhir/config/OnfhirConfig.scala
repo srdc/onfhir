@@ -1,10 +1,15 @@
 package io.onfhir.config
 
 import java.time.Duration
-import com.typesafe.config.ConfigFactory
+import com.typesafe.config.{Config, ConfigFactory}
+import io.onfhir.api.util.FHIRUtil
 import io.onfhir.api.{DEFAULT_FHIR_VERSION, FHIR_HTTP_OPTIONS, FHIR_VALIDATION_ALTERNATIVES}
 
-import scala.collection.JavaConverters._
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.TimeUnit
+import scala.concurrent.duration.FiniteDuration
+import scala.jdk.DurationConverters._
+import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Success, Try}
 
 /**
@@ -46,6 +51,18 @@ object OnfhirConfig {
   /** Default value for [CapabilityStatement|Conformance].rest.resource.versioning when not present */
   lazy val fhirDefaultVersioning:String = Try(config.getString("fhir.default.versioning")).getOrElse("versioned")
 
+  /**
+   * Default mechanism for SearchParameter _total handling
+   */
+  lazy val fhirDefaultSearchTotalHandling:String = Try(config.getString("fhir.default.search-total")).getOrElse("accurate")
+
+  /**
+   * Default pagination mechanism for search
+   * page --> Page based pagination e.g. _count=50&_page=4
+   * offset --> Offset based pagination e.g. _count=500&_searchafter=65156168498
+   */
+  lazy val fhirDefaultPagination:String = Try(config.getString("fhir.default.pagination")).getOrElse("page")
+
   /** Default value for [CapabilityStatement|Conformance].rest.resource.readHistory when not present */
   lazy val fhirDefaultReadHistory:Boolean = Try(config.getBoolean("fhir.default.read-history")).getOrElse(false)
 
@@ -70,7 +87,7 @@ object OnfhirConfig {
   /** Database host name/address and ports. */
   lazy val mongodbHosts:Seq[String] = {
     Try(config.getStringList("mongodb.host").asScala) match {
-      case Success(list) => list
+      case Success(list) => list.toSeq
       case Failure(_) => {
         Try(config.getString("mongodb.host").split(',').toSeq).getOrElse(Seq("localhost"))
       }
@@ -105,6 +122,11 @@ object OnfhirConfig {
   /** If true, onfhir will use MongoDB Transaction which requires Mongo to be a replication set or sharded cluster */
   lazy val mongoUseTransaction:Boolean = Try(config.getBoolean("mongodb.transaction")).toOption.getOrElse(false)
 
+  /**
+   * MongoDB write concern (ACKNOWLEDGED, MAJORITY, 1, 2, ...)
+   */
+  lazy val mongoWriteConcern:String = Try(config.getString("mongodb.write-concern")).toOption.getOrElse("1")
+  
   /** Path to the zip file of definitions for validation(Default DSTU2 within resources) */
   lazy val baseDefinitions:Option[String] = Try(config.getString("fhir.initialization.base-definitions-path")).toOption
 
@@ -157,6 +179,11 @@ object OnfhirConfig {
   lazy val authzConfig:AuthzConfig = new AuthzConfig(OnfhirConfig.config.getConfig("fhir.authorization"))
 
   /**
+   * Whether to log failed requests and issues related with them
+   */
+  lazy val logFailedRequests:Boolean = Try(config.getBoolean("fhir.failed-request-logging")).toOption.getOrElse(false)
+
+  /**
    * FHIR Subscription related configuration
    */
   //Enables sending FHIR subscription events to kafka so onfhir-subscription module can work
@@ -168,4 +195,48 @@ object OnfhirConfig {
   lazy val internalApiActive:Boolean = Try(config.getBoolean("server.internal.active")).toOption.getOrElse(false)
   lazy val internalApiPort:Int = Try(config.getInt("server.internal.port")).toOption.getOrElse(8081)
   lazy val internalApiAuthenticate:Boolean = Try(config.getBoolean("server.internal.authenticate")).toOption.getOrElse(false)
+
+  /**
+   * Configuration for bulk operations
+   */
+  //Number of resource per group
+  lazy val bulkNumResourcesPerGroup: Int = Try(config.getInt("fhir.bulk.num-resources-per-group")).toOption.getOrElse(200)
+  //If upsert is true, we use Mongo upsert (replace the current version of resource or create) for FHIR bulk import operations. IMPORTANT This is not a version aware interaction.
+  //Otherwise normal FHIR batch operation is used for grouped resources
+  lazy val bulkUpsertMode:Boolean = Try(config.getBoolean("fhir.bulk.upsert")).toOption.getOrElse(false)
+
+  /**
+   * Configurations for integrated terminology services
+   */
+  lazy val integratedTerminologyServices:Option[Seq[(TerminologyServiceConf, Config)]] =
+    Try(config.getObject("fhir.integrated-terminology-services").asScala)
+      .toOption
+      .map(cnf =>
+        cnf
+          .map(entry => {
+            val sname = entry._1
+
+            val timeout =
+              Try(config.getDuration(s"fhir.integrated-terminology-services.$sname.timeout"))
+                .toOption.map(_.toScala)
+                .getOrElse(FiniteDuration.apply(1, TimeUnit.SECONDS))
+            val supportedValueSets =
+              config.getStringList(s"fhir.integrated-terminology-services.$sname.value-sets")
+                .asScala
+                .map(vs => FHIRUtil.parseCanonicalValue(vs))
+                .groupBy(_._1)
+                .map(g => g._1 -> (g._2.flatMap(_._2).toSeq match {
+                  case Nil => None
+                  case oth => Some(oth.toSet)
+                }))
+
+            TerminologyServiceConf(
+              sname,
+              timeout,
+              supportedValueSets
+            ) ->
+              config.getConfig(s"fhir.integrated-terminology-services.$sname")
+          })
+          .toSeq
+      )
 }

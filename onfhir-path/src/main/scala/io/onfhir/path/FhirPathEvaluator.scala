@@ -1,23 +1,56 @@
 package io.onfhir.path
 
+import io.onfhir.api.service.{IFhirIdentityService, IFhirTerminologyService}
+
 import java.io.ByteArrayInputStream
-import java.nio.charset.{StandardCharsets}
+import java.nio.charset.StandardCharsets
 import java.time.{LocalTime, ZoneId}
 import java.time.temporal.Temporal
-
-import io.onfhir.api.validation.IReferenceResolver
+import io.onfhir.api.validation.{IFhirTerminologyValidator, IReferenceResolver}
 import io.onfhir.path.grammar.{FhirPathExprLexer, FhirPathExprParser}
 import org.antlr.v4.runtime.{CharStreams, CommonTokenStream}
-import org.json4s.JsonAST.{JArray, JValue}
+import org.json4s.JsonAST.{JArray, JBool, JValue}
 import org.slf4j.{Logger, LoggerFactory}
 
 /**
  * Fhir Path Engine implementation
  * @param referenceResolver     onFhir reference resolver (resolving literal and inter-bundle references)
  * @param environmentVariables  Supplied environment variables
+ * @param functionLibraries     External function libraries registered
+ * @param terminologyService    Terminology service to use for using terminology service functions within FHIR Path expressions
  */
-case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = None, environmentVariables:Map[String, JValue] = Map.empty) {
+case class FhirPathEvaluator (
+                               referenceResolver:Option[IReferenceResolver] = None,
+                               environmentVariables:Map[String, JValue] = Map.empty,
+                               functionLibraries:Map[String, IFhirPathFunctionLibraryFactory] = Map.empty,
+                               terminologyService:Option[IFhirTerminologyService] = None,
+                               identityService:Option[IFhirIdentityService] = None,
+                               terminologyValidator: Option[IFhirTerminologyValidator] = None,
+                               isContentFhir:Boolean = true
+                             ) {
   private val logger: Logger = LoggerFactory.getLogger(this.getClass)
+
+  /**
+   * Initialize the fhir path evaluator with an attached identity service
+   * @param identityService Identity service implementation
+   * @return
+   */
+  def withIdentityService(identityService:IFhirIdentityService):FhirPathEvaluator = {
+    this
+      .copy(identityService = Some(identityService))
+      .withFunctionLibrary(FhirPathIdentityServiceFunctionsFactory.defaultPrefix, FhirPathIdentityServiceFunctionsFactory)
+  }
+
+  /**
+   * Initialize the fhir path evaluator with an attached terminology service
+   * @param terminologyService  Terminology service implementation
+   * @return
+   */
+  def withTerminologyService(terminologyService: IFhirTerminologyService):FhirPathEvaluator =
+    this
+      .copy(terminologyService = Some(terminologyService))
+      .withEnvironmentVariable("terminologies", JBool(true)) //This is to confor with the FHIR path standard so that we can execute like this %terminologies.translate(..
+      .withFunctionLibrary(FhirPathTerminologyServiceFunctionsFactory.defaultPrefix, FhirPathTerminologyServiceFunctionsFactory)
 
   /**
    * Append a new environment variable and return the new evaluator
@@ -31,6 +64,30 @@ case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = Non
 
 
   /**
+   * Register a function library
+   * @param prefix      Prefix for the functions in the library
+   * @param factory     Factory for the library
+   * @return
+   */
+  def withFunctionLibrary(prefix:String, factory:IFhirPathFunctionLibraryFactory):FhirPathEvaluator = {
+    this.copy(functionLibraries = this.functionLibraries ++ Map(prefix -> factory))
+  }
+
+  /**
+   * Initialize the evaluator with onFhir default extra function libraries
+   * @return
+   */
+  def withDefaultFunctionLibraries():FhirPathEvaluator = {
+    this.copy(functionLibraries = this.functionLibraries ++
+      Map(
+        FhirPathAggFunctionsFactory.defaultPrefix -> FhirPathAggFunctionsFactory,
+        FhirPathUtilFunctionsFactory.defaultPrefix -> FhirPathUtilFunctionsFactory,
+        FhirPathNavFunctionsFactory.defaultPrefix -> FhirPathNavFunctionsFactory
+      )
+    )
+  }
+
+  /**
    * Evaluate a FHIR path expression
    * @param expr Parsed expression
    * @param on   Input FHIR content
@@ -38,8 +95,18 @@ case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = Non
    */
   private def evaluate(expr:FhirPathExprParser.ExpressionContext, on:JValue):Seq[FhirPathResult] = {
     logger.debug(s"Evaluating FHIR path expression '${expr.getText}' ...")
-    val resource = FhirPathValueTransformer.transform(on)
-    val environment = new FhirPathEnvironment(resource, referenceResolver, environmentVariables.mapValues(FhirPathValueTransformer.transform))
+    val resource = FhirPathValueTransformer.transform(on, isContentFhir)
+    val environment =
+      FhirPathEnvironment(
+        resource,
+        referenceResolver,
+        environmentVariables.map(e => e._1 -> FhirPathValueTransformer.transform(e._2)),
+        functionLibraries,
+        terminologyService,
+        identityService,
+        isContentFhir = isContentFhir,
+        terminologyValidator = terminologyValidator
+      )
     val evaluator = new FhirPathExpressionEvaluator(environment, resource)
     evaluator.visit(expr)
   }
@@ -79,6 +146,32 @@ case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = Non
       case Nil => true
       //Otherwise we are expecting a single boolean result
       case Seq(FhirPathBoolean(b)) => b
+      case _ => throw new FhirPathException(s"Expression ${expr.getText} does not evaluate to a single boolean for the given resource!")
+    }
+  }
+
+  def evaluateBoolean(expr:String, on:JValue):Seq[Boolean] = {
+    val parsedExpr = FhirPathEvaluator.parse(expr)
+    evaluateBoolean(parsedExpr, on)
+  }
+
+  def evaluateBoolean(expr:FhirPathExprParser.ExpressionContext, on:JValue):Seq[Boolean] = {
+    val result = evaluate(expr, on)
+    if(result.exists(!_.isInstanceOf[FhirPathBoolean]))
+      throw new FhirPathException(s"Expression ${expr.getText} does not evaluate to boolean for the given resource!")
+
+    result.map(_.asInstanceOf[FhirPathBoolean]).map(_.b)
+  }
+
+  def evaluateOptionalBoolean(expr:String, on:JValue):Option[Boolean] = {
+    val parsedExpr = FhirPathEvaluator.parse(expr)
+    evaluateOptionalBoolean(parsedExpr, on)
+  }
+
+  def evaluateOptionalBoolean(expr:FhirPathExprParser.ExpressionContext, on:JValue):Option[Boolean] = {
+    evaluate(expr, on) match {
+      case Nil => None
+      case Seq(FhirPathBoolean(b)) => Some(b)
       case _ => throw new FhirPathException(s"Expression ${expr.getText} does not evaluate to a single boolean for the given resource!")
     }
   }
@@ -291,10 +384,10 @@ case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = Non
    * @return      List of paths consist of element names in order and their array index if exist
    */
   def evaluateToFindPaths(expr:String, on:JValue):Seq[Seq[(String, Option[Int])]] = {
-    logger.debug(s"Evaluating FHIR path expression '${expr}' to find indicated paths  ...")
+    logger.debug(s"Evaluating FHIR path expression '$expr' to find indicated paths  ...")
     val parsedExpr = FhirPathEvaluator.parse(expr)
     val resource = FhirPathValueTransformer.transform(on)
-    val environment = new FhirPathEnvironment(resource, referenceResolver,environmentVariables.mapValues(FhirPathValueTransformer.transform))
+    val environment = FhirPathEnvironment(resource, referenceResolver,environmentVariables.map(e => e._1 -> FhirPathValueTransformer.transform(e._2)))
     val evaluator = new FhirPathPathFinder(environment, resource)
     evaluator.visit(parsedExpr)
     evaluator.getFoundPaths
@@ -325,7 +418,7 @@ case class FhirPathEvaluator (referenceResolver:Option[IReferenceResolver] = Non
 
   /**
    * Extract path parts from a FHIR Path path expression (SearchParameter.expression) which indicates a path in FHIR content
-   * @param expr
+   * @param expr  FHIR Path expression
    * @return
    */
   def getPathItemsWithRestrictions(expr:String):Seq[(String, Seq[(String, String)])] = {
@@ -375,4 +468,8 @@ object FhirPathEvaluator {
   def apply(referenceResolver: IReferenceResolver, environmentVariables:Map[String, JValue]) = new FhirPathEvaluator(Some(referenceResolver), environmentVariables)
 
   def apply(environmentVariables:Map[String, JValue]): FhirPathEvaluator = new FhirPathEvaluator(None, environmentVariables)
+
+  def apply(referenceResolver: IReferenceResolver, terminologyValidator: IFhirTerminologyValidator) = new FhirPathEvaluator(Some(referenceResolver), terminologyValidator = Some(terminologyValidator))
+
+  def apply(environmentVariables:Map[String, JValue], functionLibraries:Map[String, IFhirPathFunctionLibraryFactory], isContentFhir:Boolean):FhirPathEvaluator = new FhirPathEvaluator(None, environmentVariables, functionLibraries, isContentFhir = isContentFhir)
 }

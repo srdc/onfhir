@@ -1,14 +1,13 @@
 package io.onfhir.operation
 
 import java.util.UUID
-
 import akka.http.scaladsl.model.{DateTime, StatusCodes, Uri}
-
 import io.onfhir.api.Resource
 import io.onfhir.api.model._
 import io.onfhir.api.parsers.FHIRSearchParameterValueParser
 import io.onfhir.api.service.FHIROperationHandlerService
 import io.onfhir.api.util.FHIRUtil
+import io.onfhir.config.{FhirServerConfig, IFhirConfigurationManager}
 import io.onfhir.db.ResourceManager
 import io.onfhir.exception._
 import io.onfhir.util.JsonFormatter._
@@ -22,7 +21,7 @@ import scala.concurrent.Future
   * Created by mustafa on 10/26/2017.
   * Handles the $expand operation defined on ValueSet resource.
   */
-class ExpandOperationHandler extends FHIROperationHandlerService {
+class ExpandOperationHandler(fhirConfigurationManager:IFhirConfigurationManager)  extends FHIROperationHandlerService(fhirConfigurationManager) {
   private val logger: Logger = LoggerFactory.getLogger("ExpandOperationHandler")
 
   final val RESOURCE_VALUESET: String = "ValueSet"
@@ -32,6 +31,7 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
   final val SEARCHPARAM_URL: String = "url"
   final val EXPAND_PARAM_FILTER: String = "filter"
   final val EXPAND_PARAM_LANGUAGE: String = "displayLanguage"
+  final val EXPAND_PARAM_INCLUDE_DESIGNATIONS: String = "includeDesignations"
 
   /**
     * Execute the operation and prepare the output parameters for the operation
@@ -72,21 +72,21 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
 
   def handleExpand(queryParams: Map[String, List[String]], operationRequest: FHIROperationRequest): Future[FHIROperationResponse] = {
 
-    val searchParams:List[Parameter] = FHIRSearchParameterValueParser.parseSearchParameters(RESOURCE_VALUESET, queryParams)
+    val searchParams:List[Parameter] = fhirConfigurationManager.fhirSearchParameterValueParser.parseSearchParameters(RESOURCE_VALUESET, queryParams)
 
-    ResourceManager
+    fhirConfigurationManager.resourceManager
       .queryResources(RESOURCE_VALUESET, searchParams, count = 1, excludeExtraFields = true).map {
       case (0, _) =>
-        logger.debug("resource not found, return 404 NotFound...")
+        logger.debug("ValueSet not found, return 404 NotFound...")
         throw new NotFoundException(Seq(
           OutcomeIssue(
             FHIRResponse.SEVERITY_CODES.INFORMATION,
             FHIRResponse.OUTCOME_CODES.INFORMATIONAL,
             None,
             if (queryParams.contains(SEARCHPARAM_ID))
-              Some(s"Resource with type '${RESOURCE_VALUESET}', id '${queryParams.apply(SEARCHPARAM_ID).head}' not found...")
+              Some(s"${RESOURCE_VALUESET} with id '${queryParams.apply(SEARCHPARAM_ID).head}' not found...")
             else
-              Some(s"Resource with type '${RESOURCE_VALUESET}' not found...")
+              Some(s"${RESOURCE_VALUESET} with given search parameters not found...")
             ,
             Nil
           )
@@ -103,7 +103,7 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
           StatusCodes.OK, //HTTP Status code
           Some(Uri(FHIRUtil.resourceLocationWithVersion(RESOURCE_VALUESET, rid, currentVersion))),
           Some(lastModified), //HTTP Last-Modified header
-          Some(currentVersion)) //HTTP Etag header
+          Some(""+currentVersion)) //HTTP Etag header
 
         fhirResponse.setResponse(resultingResource)
         fhirResponse
@@ -113,8 +113,9 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
   def buildExpansion(valueSet:Resource, operationRequest: FHIROperationRequest):Resource = {
     val compose = (valueSet \ VALUESET_COMPOSE).extractOrElse(JObject())
 
-    val filterKeys: Seq[String] = operationRequest.extractParamValue[String](EXPAND_PARAM_FILTER).getOrElse("").split(",")
+    val filterKeys: Seq[String] = operationRequest.extractParamValue[String](EXPAND_PARAM_FILTER).getOrElse("").split(",").toIndexedSeq
     val language: Option[String] = operationRequest.extractParamValue[String](EXPAND_PARAM_LANGUAGE)
+    val includeDesignations: Boolean = operationRequest.extractParamValue[Boolean](EXPAND_PARAM_INCLUDE_DESIGNATIONS).getOrElse(false)
 
     // 1) First, filter all the matching concepts
     val matchingList:Seq[JObject] = compose \ "include" match {
@@ -129,6 +130,7 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
                (filteredConcept.get \ "code").extractOpt[String].foreach(c => {matching = matching ~ ("code" -> c)})
                (filteredConcept.get \ "display").extractOpt[String].foreach(d => {matching = matching ~ ("display" -> d)})
                (filteredConcept.get \ "extension").extractOpt[JArray].foreach(arr => {matching = matching ~ ("extension" -> arr)})
+               if(includeDesignations) {(filteredConcept.get \ "designation").extractOpt[JArray].foreach(arr => {matching = matching ~ ("designation" -> arr)})}
                Some(matching)
              } else None
           })
@@ -166,6 +168,7 @@ class ExpandOperationHandler extends FHIROperationHandlerService {
     (input \ "code").extractOpt[String].foreach(c => {output = output ~ ("code" -> c)})
     (input \ "display").extractOpt[String].foreach(d => {output = output ~ ("display" -> d)})
     (input \ "extension").extractOpt[JArray].foreach(arr => {output = output ~ ("extension" -> arr)})
+    (input \ "designation").extractOpt[JArray].foreach(arr => {output = output ~ ("designation" -> arr)})
 
     // If there is a language filter, update the display attribute accordingly
     if (language.nonEmpty) {

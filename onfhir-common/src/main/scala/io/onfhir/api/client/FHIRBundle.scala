@@ -2,17 +2,30 @@ package io.onfhir.api.client
 
 import akka.http.scaladsl.model.{DateTime, StatusCode, Uri}
 import io.onfhir.api.Resource
-import io.onfhir.api.model.FHIRResponse
+import io.onfhir.api.model.{FHIRResponse, OutcomeIssue}
 import io.onfhir.api.util.FHIRUtil
 import io.onfhir.util.DateTimeUtil
+import io.onfhir.util.JsonFormatter.formats
 import org.json4s.JsonAST.{JArray, JObject}
 
+/**
+ * FHIR Bundle representation
+ * @param bundle
+ */
 abstract class FHIRBundle(bundle:Resource) {
+  /**
+   * Entries of the bundle
+   */
   val entries:Seq[JObject] = bundle \ "entry" match {
     case JArray(arr) => arr.map(_.asInstanceOf[JObject])
     case _ => Nil
   }
 
+  /**
+   * Get the resource from the entry
+   * @param entry
+   * @return
+   */
   def getResourceFromEntry(entry:JObject):Option[JObject] =
     FHIRUtil.extractValueOption[JObject](entry, "resource")
 }
@@ -31,7 +44,15 @@ abstract class FHIRPaginatedBundle(bundle:Resource, val request:FhirRequestBuild
     case _ => Map.empty
   }
 
-  def getLastPage():Long = links.get("last").flatMap(l => Uri(l).query().get("_page")).map(_.toLong).getOrElse(0L)
+  def getLastPage():Long = links.get("last").flatMap(l => Uri(l).query().get("_page")).map(_.toLong).getOrElse(if(entries.isEmpty) 0L else 1L)
+
+  /**
+   * Return next page value given pagination param
+   * @param pgnParam
+   * @return
+   */
+  def getNextPage(pgnParam: String): Option[String] =
+    links.get("next").flatMap(l => Uri(l).query().get(pgnParam))
 
   /**
    * If search set has next page
@@ -51,7 +72,7 @@ abstract class FHIRPaginatedBundle(bundle:Resource, val request:FhirRequestBuild
  * FHIR Bundle that represents a search set
  * @param bundle
  */
-class FHIRSearchSetBundle(bundle:Resource, override val request:FhirSearchRequestBuilder) extends FHIRPaginatedBundle(bundle, request) {
+class FHIRSearchSetBundle(bundle:Resource, override val request:FHIRSearchSetReturningRequestBuilder) extends FHIRPaginatedBundle(bundle, request) {
 
   /**
    * Search results
@@ -104,9 +125,7 @@ class FHIRHistoryBundle(bundle:Resource, override val request:FhirHistoryRequest
                 case _ => e._2.url.split('/').last
               }
               rid -> e
-            })
-            .groupBy(_._1)
-            .mapValues(_.map(_._2))
+            }).groupMap(_._1)(_._2)
         }
     }
 
@@ -123,13 +142,18 @@ class FHIRHistoryBundle(bundle:Resource, override val request:FhirHistoryRequest
    * @param rid
    * @return
    */
-  def getHistory(rid:String):Seq[(Long, Option[Resource], DateTime)] = historyEntries.getOrElse(rid, Nil).map(e => (e._1 , e._4, e._3.lastUpdateTime))
+  def getHistory(rid:String):Seq[(Long, Option[Resource], DateTime)] =
+    historyEntries
+      .getOrElse(rid, Nil)
+      .map(e => (e._1 , e._4, e._3.lastUpdateTime))
 
   /**
    * Get histories of all resources in the bundle
    * @return
    */
-  def getHistories:Map[String, Seq[(Long, Option[Resource], DateTime)]] = historyEntries.mapValues(_.map(e => (e._1 , e._4, e._3.lastUpdateTime)))
+  def getHistories:Map[String, Seq[(Long, Option[Resource], DateTime)]] =
+    historyEntries
+      .map(g => g._1 -> g._2.map(e => (e._1 , e._4, e._3.lastUpdateTime)))
 
   private def parseEntry(entry:JObject):(Long, BundleRequestEntry, BundleResponseEntry, Option[Resource]) = {
     val rq = parseBundleRequest((entry \ "request").asInstanceOf[JObject])
@@ -156,13 +180,30 @@ class FHIRHistoryBundle(bundle:Resource, override val request:FhirHistoryRequest
 
 }
 
-class FHIRTransactionBatchBundle(bundle:Resource) extends FHIRBundle(bundle) {
-
+class FHIRTransactionBatchBundle(val bundle:Resource) extends FHIRBundle(bundle) {
+  /**
+   * Parsed individual responses
+   */
   val responses:Seq[(Option[String], FHIRResponse)] =
     entries.map(e =>
       FHIRUtil.extractValueOption[String](e, "fullUrl") ->
         parseEntryAsResponse(e)
     )
+
+  /**
+   * Check if there is any error for the responses
+   * @return
+   */
+  def hasAnyError():Boolean = {
+    responses.exists(_._2.isError)
+  }
+
+  def hasAnyNonTransientError():Boolean = {
+    responses.exists(_._2.isNonTransientError)
+  }
+
+  def getUUIDsOfTransientErrors():Seq[String] =
+    responses.filter(_._2.isTransientError).flatMap(_._1)
 
   /**
    * Get the response of an child request of batch/transaction with given fullUrl
@@ -178,12 +219,20 @@ class FHIRTransactionBatchBundle(bundle:Resource) extends FHIRBundle(bundle) {
     val resource = getResourceFromEntry(entry)
     val rsp = (entry \ "response").asInstanceOf[JObject]
 
+    val statusCode = StatusCode.int2StatusCode(FHIRUtil.extractValue[String](rsp, "status").trim.split(' ').head.toInt)
+
+    val outcomeIssues =
+      if(statusCode.isFailure())
+        (rsp \ "outcome" \ "issue").extract[Seq[OutcomeIssue]]
+      else Nil
+
     new FHIRResponse(
-      httpStatus = StatusCode.int2StatusCode(FHIRUtil.extractValue[String](rsp, "status").trim.split(' ').head.toInt),
+      httpStatus = statusCode,
       responseBody = resource,
       location = FHIRUtil.extractValueOption[String](rsp, "location").map(Uri.apply),
       lastModified = FHIRUtil.extractValueOption[String](rsp, "lastModified").map(l=> DateTimeUtil.instantToDateTime(DateTimeUtil.parseFhirDateTimeOrInstant(l))),
-      newVersion = FHIRUtil.extractValueOption[String](rsp, "etag").map(e => e.drop(3).dropRight(1).toLong),
+      newVersion = FHIRUtil.extractValueOption[String](rsp, "etag").map(e => e.drop(3).dropRight(1)),
+      outcomeIssues = outcomeIssues
     )
   }
 
