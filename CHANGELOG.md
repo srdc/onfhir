@@ -19,7 +19,7 @@ a major release - where it additionally gets a migration guide under
 `docs/migration/` ([4.x to 5.0](docs/migration/repofyr-4.x-to-5.0.md),
 [onFHIR 3.x to 4.0](docs/migration/onfhir-3.x-to-repofyr-4.0.md)).
 
-## 5.0.0 - unreleased
+## 5.0.0 - 2026-12-17
 
 Moves the server to Java 21 and to the `io.onfhir` libraries 5.0.0. No
 configuration key, stored-data convention, REST behavior or `io.repofyr` API
