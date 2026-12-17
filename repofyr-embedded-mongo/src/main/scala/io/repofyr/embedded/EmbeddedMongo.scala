@@ -5,8 +5,8 @@ import de.flapdoodle.embed.mongo.config.Net
 import de.flapdoodle.embed.mongo.distribution.Version
 import de.flapdoodle.embed.mongo.transitions.{Mongod, RunningMongodProcess}
 import de.flapdoodle.embed.mongo.types.DatabaseDir
-import de.flapdoodle.reverse.TransitionWalker
-import de.flapdoodle.reverse.transitions.Start
+import de.flapdoodle.commons.reverse.TransitionWalker
+import de.flapdoodle.commons.reverse.transitions.Start
 import org.slf4j.LoggerFactory
 
 import java.nio.file.{Files, Paths}
@@ -27,7 +27,7 @@ object EmbeddedMongo {
     logger.info("Starting an Embedded Mongo instance on {}:{}", host, port)
 
     var mongodBuilder = Mongod.builder()
-      .net(Start.to(classOf[Net]).initializedWith(Net.of(host, port, de.flapdoodle.net.Net.localhostIsIPv6())))
+      .net(Start.to(classOf[Net]).initializedWith(Net.of(host, port, de.flapdoodle.commons.net.Net.localhostIsIPv6())))
     if (!withTemporaryDatabaseDir) {
       val dbDir = Paths.get(s"./${appName.filterNot(_.isWhitespace)}$FOLDER_EXT")
       if (Files.notExists(dbDir)) {

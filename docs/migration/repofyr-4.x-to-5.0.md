@@ -11,17 +11,20 @@ not repeat.
 5.0.0 moves the server to Java 21 and to the `io.onfhir` reusable libraries
 5.0.0, and brings its other dependencies up to date. No configuration key, no
 stored-data convention, no REST behavior and no `io.repofyr` class or method
-was changed on purpose. It is a major release because of what a running
-deployment depends on that moved:
+was changed on purpose. It is a major release because three things a running
+deployment depends on moved:
 
 | | 4.x | 5.0.0 |
 |---|---|---|
 | Java | 11 or newer | **21 or newer** |
+| MongoDB server | 3.6 or newer | **4.2 or newer** |
 | Kafka brokers (if `kafka.enabled`) | 0.10 or newer | **2.1 or newer** |
 | `io.onfhir` libraries | 4.0.0 | **5.0.0** |
 | json4s | 3.7.0-M11 | **4.0.7** |
 | Jackson | 2.12.2 | 2.21.9 |
 | Scala | 2.13.16 | 2.13.18 |
+| Akka / Akka HTTP | 2.8.5 / 10.5.3 | 2.8.8 / 10.5.3 |
+| MongoDB driver | 5.1.3 | 5.16.0 |
 | Kafka | `kafka_2.13` 3.6.1 | `kafka-clients` 4.4.0 |
 
 Which sections apply to you:
@@ -40,7 +43,7 @@ Which sections apply to you:
 - Kafka topic names, the `onfhir` client id and the JSON event payload.
 - Maven coordinates, Scala packages, logger names and the operation dispatch
   table.
-- The FHIR REST API, with the FHIRPath exception in section 3.3.
+- The FHIR REST API, with the FHIRPath exception in section 3.4.
 
 ## 3. Deployment changes
 
@@ -55,14 +58,20 @@ too. On an older JVM the server does not start; it fails with
 - **Standalone jar:** install a Java 21 runtime and start the server as before.
   `JAVA_OPTIONS` and `-D` overrides are unchanged.
 
-### 3.2 Kafka brokers 2.1 or newer
+### 3.2 MongoDB 4.2 or newer
+
+The MongoDB driver moved from 5.1.3 to 5.16.0, which refuses to connect to
+servers older than 4.2. If your MongoDB is 3.6 or 4.0, upgrade it before you
+upgrade Repofyr. The sample `docker-compose.yml` uses `mongo:7.0`, as before.
+
+### 3.3 Kafka brokers 2.1 or newer
 
 This applies only when `kafka.enabled` is `true`. Repofyr now ships the Kafka
 4.4.0 client, and Kafka 4.x clients do not talk to brokers older than 2.1.
 Topic names, the client id and the messages are unchanged, so consumers of the
 `fhir` and `onfhir.subscription` topics need no change.
 
-### 3.3 FHIRPath on integral numbers
+### 3.4 FHIRPath on integral numbers
 
 5.0.0 picks up a library fix that 4.1.0 did not include. Two things follow:
 
@@ -75,6 +84,11 @@ Topic names, the client id and the messages are unchanged, so consumers of the
 
 Re-check custom search parameter expressions and profile invariants that use
 `~`, `toString()`, `lowBoundary()` or `highBoundary()` on whole numbers.
+
+### 3.5 Logback
+
+Logback moved from 1.6.3 to 1.6.8 within the same line. A deployment that
+supplies its own `logback.xml` needs no change.
 
 ## 4. Projects that build on Repofyr
 
@@ -121,11 +135,21 @@ uses those directly.
 | `org.json4s:json4s-xml_2.13` | Repofyr never used it; `onfhir-common` stopped declaring it | declare it, at 4.0.7 |
 | `org.apache.kafka:kafka_2.13` and what it brought: ZooKeeper, Netty, `jackson-module-scala`, `scala-logging`, `scala-collection-compat`, `commons-validator`, metrics | `repofyr-kafka` depends on `kafka-clients` only | declare what you use |
 
-`scala-xml` still arrives, now declared by `repofyr-core`.
+`scala-xml` still arrives, now declared by `repofyr-core` at 2.5.0.
+
+### 4.4 Embedded MongoDB
+
+`repofyr-embedded-mongo` moved to `de.flapdoodle.embed.mongo` 5.0.0.
+`EmbeddedMongo.start` and `EmbeddedMongo.stop` are unchanged and it still
+starts MongoDB 7.0. If your tests call the flapdoodle API directly, two of its
+packages were renamed: `de.flapdoodle.reverse` is now
+`de.flapdoodle.commons.reverse`, and `de.flapdoodle.net` is now
+`de.flapdoodle.commons.net`.
 
 ## 5. Upgrade recipe
 
-1. If you publish to Kafka, confirm the brokers are 2.1 or newer.
+1. Confirm MongoDB is 4.2 or newer and, if you publish to Kafka, that the
+   brokers are 2.1 or newer.
 2. Move the runtime to Java 21, or pull the 5.0.0 image.
 3. If you build on Repofyr: set the version to 5.0.0, build on JDK 21, align
    json4s as in section 4.2, recompile, and run your tests.
