@@ -21,13 +21,23 @@ if available. We aim to acknowledge reports within five business days.
 
 | Version | Supported |
 |---|---|
-| 4.0.x | yes |
+| 5.x | yes |
+| 4.x | no |
 | 3.x and earlier (`io.onfhir` monorepo server line) | no |
 
+Fixes are released on the 5.x line. 4.1.0 is the last 4.x release and the
+last one that runs on Java 11. No maintenance line is kept for it: the
+`v4.1.0` tag marks its final state, and a 4.x deployment receives a fix by
+upgrading. See the
+[4.x to 5.0 migration guide](docs/migration/repofyr-4.x-to-5.0.md).
+
 The `io.onfhir:onfhir-server-*` artifacts ended at 3.x and receive no
-security fixes. Moving to `io.repofyr:repofyr-server-*` 4.0.x is the
-supported path; the upgrade needs no configuration or data migration. See
-the [migration guide](docs/migration/onfhir-3.x-to-repofyr-4.0.md).
+security fixes. Moving to `io.repofyr:repofyr-server-*` is the supported
+path, in two steps: the
+[3.x to 4.0 guide](docs/migration/onfhir-3.x-to-repofyr-4.0.md) covers the
+change of coordinates and packages, which needs no configuration or data
+migration, and the 4.x to 5.0 guide covers the Java and MongoDB floors that
+rose afterwards.
 
 ## Scope notes
 

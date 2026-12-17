@@ -1,4 +1,4 @@
-FROM eclipse-temurin:11-jre
+FROM eclipse-temurin:21-jre
 
 # curl, for the HEALTHCHECK below. Chained with && so a failed index update fails the build rather
 # than falling through to an install against a stale index, and the lists are dropped again because

@@ -4,9 +4,10 @@ User-visible changes to the Repofyr FHIR server.
 
 Repofyr is versioned independently of the `io.onfhir` reusable libraries it
 consumes. Both families started at 4.0.0, having been split out of a single
-monorepo in that release, and have since diverged: the server is at 4.1.0
-against libraries at 4.0.0. The library version the server builds
-against is the `onfhir.libs.version` property, never `revision`.
+monorepo in that release, and each has moved on its own schedule since: server
+4.1.0 was built against libraries 4.0.0. Both reach 5.0.0 with the move to
+Java 21, which is a coincidence and not a coupling. The library version the
+server builds against is the `onfhir.libs.version` property, never `revision`.
 
 The seven server artifacts release together at one version, set by the
 `revision` property in the root POM, as does `repofyr-embedded-mongo`:
@@ -14,8 +15,69 @@ nine published coordinates in all, counting the parent POM.
 `repofyr-dev-server` is a development launcher and is not published.
 Patches are fixes only, minors are additive, and a breaking change to a
 server API, a configuration key, or a packaging convention occurs only in
-a major release - where it additionally gets an entry in the
-[migration guide](docs/migration/onfhir-3.x-to-repofyr-4.0.md).
+a major release - where it additionally gets a migration guide under
+`docs/migration/` ([4.x to 5.0](docs/migration/repofyr-4.x-to-5.0.md),
+[onFHIR 3.x to 4.0](docs/migration/onfhir-3.x-to-repofyr-4.0.md)).
+
+## 5.0.0 - unreleased
+
+Moves the server to Java 21 and to the `io.onfhir` libraries 5.0.0. No
+configuration key, stored-data convention, REST behavior or `io.repofyr` API
+was changed on purpose, and the server sources needed no change. It is a major
+because a running deployment cannot absorb it silently: the JVM floor rises, and
+code compiled against 4.x must be recompiled. See the
+[migration guide](docs/migration/repofyr-4.x-to-5.0.md).
+
+4.1.0 is the last 4.x release. No 4.x maintenance line is kept, and from this
+release on fixes are published on 5.x only; see `SECURITY.md`.
+
+### Changed
+
+- **Breaking:** Repofyr requires Java 21 or newer to build and to run (class
+  file version 65; 4.x targeted Java 11). The build states this up front
+  through `maven-enforcer-plugin`. The container images are built on
+  `eclipse-temurin:21-jre`, so a deployment that runs the published images
+  needs no action for this.
+- **Breaking:** the `io.onfhir` libraries move from 4.0.0 to 5.0.0, and json4s
+  with them from 3.7.0-M11 to 4.0.7. json4s 4.0 relocated its AST types
+  (`org.json4s.JsonAST$JObject` became `org.json4s.JObject`), and
+  `io.onfhir.api.Resource` is one of them, so the binary signature of most
+  methods that take or return FHIR content changed. Custom operation handlers
+  and applications that embed a `repofyr-server-*` artifact must be recompiled;
+  sources that import `org.json4s.JsonAST.*` still compile. See the
+  [library migration guide](https://github.com/srdc/onfhir-libs/blob/v5.0.0/docs/migration/4.x-to-5.0.0.md).
+- `json4s-xml` is no longer on the classpath. Repofyr never used it; it arrived
+  through `onfhir-common` 4.0.0, which has since dropped it. `scala-xml`, which
+  FHIR XML support is built on, came the same way and is now declared by
+  `repofyr-core` directly.
+- Jackson moves from 2.12.2 to 2.21.9, the version the libraries are built
+  with, and is managed for the whole reactor so that no other dependency can
+  select an older one. Scala moves from 2.13.16 to 2.13.18, and the ANTLR
+  runtime that FHIRPath parsing needs from 4.7 to 4.13.1.
+- Other runtime dependency updates: `nimbus-jose-jwt` 9.37.3 to 10.11,
+  `oauth2-oidc-sdk` 11.9.1 to 11.39.1, commons-io 2.18.0 to 2.22.0,
+  commons-text 1.13.0 to 1.15.0, slf4j-api 2.0.18 to 2.0.20 and Typesafe
+  config 1.4.3 to 1.4.10.
+- FHIRPath, through library release 4.0.1 which 4.1.0 did not include: a
+  number written without a fractional part now reports zero decimal places
+  instead of one, so `2.lowBoundary()` answers `1.5` rather than `1.95` and the
+  quantity literal `1 'U'` no longer renders as `1.0 'U'`. Numbers written with
+  a decimal point are unaffected. Search parameter definitions and profile
+  constraints that depend on `~`, `toString()`, `lowBoundary()` or
+  `highBoundary()` of integral values should be re-checked.
+
+### Fixed
+
+- FHIRPath no longer loses precision on integral values above 2^53. They were
+  read through a `Double`, so distinct `integer64` values could compare equal
+  and render as the same string without an evaluation error. Fixed in the
+  libraries in 4.0.1.
+
+### Security
+
+- The updates close published advisories in dependencies that 4.x shipped in
+  the standalone jar and the container images: those against Jackson 2.12.2;
+  CVE-2024-57699 in `json-smart`; and CVE-2025-53864 in `nimbus-jose-jwt`.
 
 ## 4.1.0 - 2026-11-05
 

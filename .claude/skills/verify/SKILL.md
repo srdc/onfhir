@@ -14,7 +14,7 @@ Two steps. Run them in order and report each verdict verbatim.
    ```
 
    Expect zero failures and zero errors across all modules. Baseline is
-   334 tests: `repofyr-server-r4` 162, `repofyr-core` 115,
+   351 tests: `repofyr-server-r4` 179, `repofyr-core` 115,
    `repofyr-server-r5` 23, `repofyr-event` 19, `repofyr-server-stu3` 11,
    `repofyr-kafka` 4.
 
@@ -54,6 +54,9 @@ For release staging beyond these two steps, use the `release-stage` skill.
 
 ## Environment rules (learned the hard way)
 
+- The build needs JDK 21 or newer; `maven-enforcer-plugin` stops it on an
+  older one. Where the default JDK is older, set `JAVA_HOME` for the Maven
+  run.
 - The `repofyr-server-r4` suite boots a full server on embedded MongoDB at
   `localhost:27019`. A leftover `mongod` from a killed run, or anything
   else holding that port, fails the whole module with errors that look
