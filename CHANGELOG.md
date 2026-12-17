@@ -46,6 +46,13 @@ release on fixes are published on 5.x only; see `SECURITY.md`.
   and applications that embed a `repofyr-server-*` artifact must be recompiled;
   sources that import `org.json4s.JsonAST.*` still compile. See the
   [library migration guide](https://github.com/srdc/onfhir-libs/blob/v5.0.0/docs/migration/4.x-to-5.0.0.md).
+- **Breaking:** `repofyr-kafka` depends on `kafka-clients` 4.4.0 instead of the
+  `kafka_2.13` 3.6.1 broker artifact. Repofyr only ever used the producer; the
+  broker artifact brought ZooKeeper, Netty and other server-side libraries into
+  the standalone jar and onto the classpath of every consumer. A project that
+  relied on those arriving through Repofyr must declare them itself. Kafka 4.x
+  clients do not talk to brokers older than 2.1. Topic names, the client id and
+  the event payload are unchanged.
 - `json4s-xml` is no longer on the classpath. Repofyr never used it; it arrived
   through `onfhir-common` 4.0.0, which has since dropped it. `scala-xml`, which
   FHIR XML support is built on, came the same way and is now declared by
@@ -77,7 +84,13 @@ release on fixes are published on 5.x only; see `SECURITY.md`.
 
 - The updates close published advisories in dependencies that 4.x shipped in
   the standalone jar and the container images: those against Jackson 2.12.2;
-  CVE-2024-57699 in `json-smart`; and CVE-2025-53864 in `nimbus-jose-jwt`.
+  CVE-2026-35554, CVE-2025-27817, CVE-2024-31141 and CVE-2026-33558 in
+  `kafka-clients` 3.6.1; CVE-2024-57699 in `json-smart`; and CVE-2025-53864 in
+  `nimbus-jose-jwt`. Dropping the Kafka broker artifact also removes
+  ZooKeeper 3.8.3, Netty 4.1.94, commons-beanutils 1.9.4 and jose4j 0.9.3, each
+  of which has advisories of its own, from the distribution. The compression
+  codecs the Kafka client brings are held at patched releases in the
+  standalone jar (snappy-java 1.1.10.12, lz4-java 1.11.4).
 
 ## 4.1.0 - 2026-11-05
 

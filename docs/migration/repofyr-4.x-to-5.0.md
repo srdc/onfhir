@@ -17,10 +17,12 @@ deployment depends on that moved:
 | | 4.x | 5.0.0 |
 |---|---|---|
 | Java | 11 or newer | **21 or newer** |
+| Kafka brokers (if `kafka.enabled`) | 0.10 or newer | **2.1 or newer** |
 | `io.onfhir` libraries | 4.0.0 | **5.0.0** |
 | json4s | 3.7.0-M11 | **4.0.7** |
 | Jackson | 2.12.2 | 2.21.9 |
 | Scala | 2.13.16 | 2.13.18 |
+| Kafka | `kafka_2.13` 3.6.1 | `kafka-clients` 4.4.0 |
 
 Which sections apply to you:
 
@@ -38,7 +40,7 @@ Which sections apply to you:
 - Kafka topic names, the `onfhir` client id and the JSON event payload.
 - Maven coordinates, Scala packages, logger names and the operation dispatch
   table.
-- The FHIR REST API, with the FHIRPath exception in section 3.2.
+- The FHIR REST API, with the FHIRPath exception in section 3.3.
 
 ## 3. Deployment changes
 
@@ -53,7 +55,14 @@ too. On an older JVM the server does not start; it fails with
 - **Standalone jar:** install a Java 21 runtime and start the server as before.
   `JAVA_OPTIONS` and `-D` overrides are unchanged.
 
-### 3.2 FHIRPath on integral numbers
+### 3.2 Kafka brokers 2.1 or newer
+
+This applies only when `kafka.enabled` is `true`. Repofyr now ships the Kafka
+4.4.0 client, and Kafka 4.x clients do not talk to brokers older than 2.1.
+Topic names, the client id and the messages are unchanged, so consumers of the
+`fhir` and `onfhir.subscription` topics need no change.
+
+### 3.3 FHIRPath on integral numbers
 
 5.0.0 picks up a library fix that 4.1.0 did not include. Two things follow:
 
@@ -110,15 +119,17 @@ uses those directly.
 | No longer transitive | Why | If you used it |
 |---|---|---|
 | `org.json4s:json4s-xml_2.13` | Repofyr never used it; `onfhir-common` stopped declaring it | declare it, at 4.0.7 |
+| `org.apache.kafka:kafka_2.13` and what it brought: ZooKeeper, Netty, `jackson-module-scala`, `scala-logging`, `scala-collection-compat`, `commons-validator`, metrics | `repofyr-kafka` depends on `kafka-clients` only | declare what you use |
 
 `scala-xml` still arrives, now declared by `repofyr-core`.
 
 ## 5. Upgrade recipe
 
-1. Move the runtime to Java 21, or pull the 5.0.0 image.
-2. If you build on Repofyr: set the version to 5.0.0, build on JDK 21, align
+1. If you publish to Kafka, confirm the brokers are 2.1 or newer.
+2. Move the runtime to Java 21, or pull the 5.0.0 image.
+3. If you build on Repofyr: set the version to 5.0.0, build on JDK 21, align
    json4s as in section 4.2, recompile, and run your tests.
-3. Start the server against a copy of your configuration and call
+4. Start the server against a copy of your configuration and call
    `[base]/metadata`, then each custom operation once.
 
 ## 6. Staying on 4.x
