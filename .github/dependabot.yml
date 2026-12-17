@@ -3,9 +3,9 @@
 # io.onfhir / io.repofyr line or off the onfhir.libs.version property, and the
 # full reactor suite catches behavioral regressions.
 #
-# Once io.onfhir:*:4.0.0 is published to Maven Central, Dependabot will also
-# propose onfhir.libs.version bumps. Handle those with the bump-libs skill
-# rather than merging them blind: a library major can require server changes.
+# Dependabot can also propose onfhir.libs.version bumps when a new io.onfhir
+# release reaches Maven Central. Handle those with the bump-libs skill rather
+# than merging them blind: a library major can require server changes.
 version: 2
 updates:
   - package-ecosystem: maven
@@ -13,6 +13,34 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Scala, json4s and Jackson follow the io.onfhir libraries, which are
+    # compiled against exact versions of them (see the comment above
+    # scala.version in pom.xml). They move in the same change as
+    # onfhir.libs.version and never on their own, so routine version updates
+    # for them are switched off. Each rule names the three update types rather
+    # than ignoring the dependency outright, with the aim of leaving Dependabot
+    # security updates for these dependencies untouched.
+    ignore:
+      # scala-library and its siblings. Without this Dependabot would also
+      # offer the 3.x scala-library, which is a different language version.
+      - dependency-name: "org.scala-lang:*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      # json4s types are part of the io.onfhir library API.
+      - dependency-name: "org.json4s:*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      # The Jackson BOM imported in pom.xml, and any Jackson artifact a module
+      # may come to declare directly (com.fasterxml.jackson.core and so on).
+      - dependency-name: "com.fasterxml.jackson*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
 
   - package-ecosystem: github-actions
     directory: "/"
