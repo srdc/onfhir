@@ -13,7 +13,8 @@ deliberately; see the `excludeArtifacts` note in the release profile.
 
 The server version line is independent of `onfhir.libs.version`, the
 `io.onfhir` reusable-library line released from `srdc/onfhir-libs`. Both
-lines start at 4.0.0 and will diverge. Repofyr is GPL-3.0; the libraries it
+lines started at 4.0.0 and move independently; that both reached 5.0.0 with
+the move to Java 21 is a coincidence. Repofyr is GPL-3.0; the libraries it
 consumes are Apache-2.0. Never change an `io.onfhir` coordinate, package,
 or license from this repository.
 
@@ -43,6 +44,8 @@ library API surface, so the migration guide is the contract that
 
 - `git log`/`git status`: confirm the tree is the state you intend to
   release (this repository is sometimes worked on by parallel sessions).
+- `mvn -v` reports a JDK 21 or newer. The build refuses to start on an older
+  one.
 - `CHANGELOG.md`: the entry for this version is complete; stamp the
   release date.
 - If any server API, package, coordinate, or configuration change shipped
@@ -53,15 +56,15 @@ library API surface, so the migration guide is the contract that
   resolvable from Maven Central. A server release whose libraries resolve
   only from a local install or a staging directory is not reproducible for
   anyone else, and Central will reject a POM whose dependencies it cannot
-  see. The property is `4.0.0` today, and `io.onfhir` 4.0.0 is published -
-  all fourteen artifacts the reactor depends on resolve from Central - so
-  this no longer blocks the first server release. Re-check it whenever
+  see. The property is `5.0.0` today, and `io.onfhir` 5.0.0 is published -
+  every `io.onfhir` artifact the reactor depends on resolves from Central.
+  Re-check it whenever
   `onfhir.libs.version` moves: confirm the version resolves from Central
   and not merely from `~/.m2`, which a local `mvn install` in the sibling
   repository will happily satisfy. The fresh-cache build in the next item
   is what actually proves it.
 - Full verification suite is green (the `verify` skill):
-  1. `mvn -B test` - full reactor, zero failures (334 tests today);
+  1. `mvn -B test` - full reactor, zero failures (351 tests today);
   2. `powershell -File scripts/check-server-boundary.ps1` - expect
      `check-server-boundary: PASS - server modules stay in io.repofyr.*`;
   3. the same reactor against a throwaway Maven cache, which is what
@@ -130,7 +133,7 @@ library API surface, so the migration guide is the contract that
    ```
 
    `-RepositoryPath` is mandatory and is `target/central-staging` - see above, it is not whatever
-   `altDeploymentRepository` named. `-Version` defaults to `4.0.0`. The
+   `altDeploymentRepository` named. `-Version` is mandatory too. The
    script walks the nine coordinates and asserts, for each: the POM
    exists, declares the GNU General Public License, does NOT declare an
    Apache License, and carries no unresolved `${revision}` (which would

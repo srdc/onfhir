@@ -1,5 +1,5 @@
 # Stage 0
-FROM maven:3.6-openjdk-11 AS builder
+FROM maven:3.9-eclipse-temurin-21 AS builder
 
 ENV ONFHIR_HOME /usr/local/onfhir
 RUN mkdir -p "$ONFHIR_HOME"
@@ -11,7 +11,7 @@ COPY . ./
 RUN mvn package -Pxtest
 
 # Stage 1
-FROM eclipse-temurin:11-jre
+FROM eclipse-temurin:21-jre
 
 # curl, for the HEALTHCHECK below. Chained with && so a failed index update fails the build rather
 # than falling through to an install against a stale index, and the lists are dropped again because

@@ -86,50 +86,60 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.release>11</maven.compiler.release>
+        <maven.compiler.release>21</maven.compiler.release>
 
         <!-- This is a special placeholder to manage the version from a single property throughout the parent and child modules. No other property name can be used. -->
         <!-- https://maven.apache.org/maven-ci-friendly.html -->
-        <revision>4.1.1-SNAPSHOT</revision>
+        <revision>5.0.0-SNAPSHOT</revision>
         <!-- Kept distinct now so the server reactor can consume independently
              versioned library artifacts after the physical split. -->
-        <onfhir.libs.version>4.0.0</onfhir.libs.version>
+        <onfhir.libs.version>5.0.0</onfhir.libs.version>
 
         <!-- plugin versions -->
-        <scala.maven.plugin.version>4.8.1</scala.maven.plugin.version>
-        <jar.plugin.version>3.3.0</jar.plugin.version>
-        <maven-shade-plugin.version>3.5.1</maven-shade-plugin.version>
-        <surefire.plugin.version>3.2.5</surefire.plugin.version>
-        <maven-compiler.plugin.version>3.12.1</maven-compiler.plugin.version>
-        <flatten.plugin.version>1.6.0</flatten.plugin.version>
-        <maven-resources.plugin.version>3.3.1</maven-resources.plugin.version>
-        <exec.plugin.version>3.5.0</exec.plugin.version>
+        <scala.maven.plugin.version>4.10.1</scala.maven.plugin.version>
+        <jar.plugin.version>3.5.1</jar.plugin.version>
+        <maven-shade-plugin.version>3.6.2</maven-shade-plugin.version>
+        <surefire.plugin.version>3.6.1</surefire.plugin.version>
+        <maven-compiler.plugin.version>3.16.0</maven-compiler.plugin.version>
+        <flatten.plugin.version>1.10.1</flatten.plugin.version>
+        <maven-resources.plugin.version>3.5.0</maven-resources.plugin.version>
+        <exec.plugin.version>3.8.0</exec.plugin.version>
+        <enforcer.plugin.version>3.7.0</enforcer.plugin.version>
 
         <!-- dependency versions -->
-        <scala.version>2.13.16</scala.version>
+        <!-- Scala, json4s and Jackson follow the io.onfhir libraries named by
+             onfhir.libs.version, which are compiled against exactly these. json4s
+             types are part of the library API (io.onfhir.api.Resource is a json4s
+             JObject), and json4s 4.1 and later moved to the io.github.json4s group,
+             so a newer json4s would sit beside the libraries' copy rather than
+             replace it. Move these only together with onfhir.libs.version. -->
+        <scala.version>2.13.18</scala.version>
         <scala.binary.version>2.13</scala.binary.version>
         <scala.pcombinators>2.4.0</scala.pcombinators>
         <akka-http.version>10.5.3</akka-http.version>
-        <akka.version>2.8.5</akka.version>
+        <akka.version>2.8.8</akka.version>
         <!--mongodb.scala.version>4.11.1</mongodb.scala.version-->
-        <mongodb.scala.version>5.1.3</mongodb.scala.version>
-        <mongo.embedded.version>4.18.1</mongo.embedded.version>
-        <json4s.version>3.7.0-M11</json4s.version>
-        <scala.xml.version>2.2.0</scala.xml.version>
-        <logback.version>1.6.3</logback.version>
-        <kafka.version>3.6.1</kafka.version>
-        <slf4j.version>2.0.18</slf4j.version>
-        <config.version>1.4.3</config.version>
+        <mongodb.scala.version>5.16.0</mongodb.scala.version>
+        <mongo.embedded.version>5.0.0</mongo.embedded.version>
+        <json4s.version>4.0.7</json4s.version>
+        <jackson.version>2.21.9</jackson.version>
+        <scala.xml.version>2.5.0</scala.xml.version>
+        <logback.version>1.6.8</logback.version>
+        <kafka.version>4.4.0</kafka.version>
+        <snappy-java.version>1.1.10.12</snappy-java.version>
+        <lz4-java.version>1.11.4</lz4-java.version>
+        <slf4j.version>2.0.20</slf4j.version>
+        <config.version>1.4.10</config.version>
         <specs2.version>4.23.0</specs2.version>
-        <nimbus-jose.version>9.37.3</nimbus-jose.version>
-        <nimbus-oidc.version>11.9.1</nimbus-oidc.version>
+        <nimbus-jose.version>10.11</nimbus-jose.version>
+        <nimbus-oidc.version>11.39.1</nimbus-oidc.version>
         <apache-commons-lang.version>3.20.0</apache-commons-lang.version>
-        <apache-commons-io.version>2.18.0</apache-commons-io.version>
-        <apache-commons-text.version>1.13.0</apache-commons-text.version>
+        <apache-commons-io.version>2.22.0</apache-commons-io.version>
+        <apache-commons-text.version>1.15.0</apache-commons-text.version>
         <reflections.version>0.10.2</reflections.version>
 
         <!-- release plugin versions -->
-        <version.plugin.source>3.2.1</version.plugin.source>
+        <version.plugin.source>3.4.0</version.plugin.source>
         <version.plugin.gpg>3.2.8</version.plugin.gpg>
         <version.plugin.sonatype.publishing>0.8.0</version.plugin.sonatype.publishing>
     </properties>
@@ -150,12 +160,12 @@
                         <args>
                             <arg>-deprecation</arg>
                             <arg>-feature</arg>
-                            <!-- Emit bytecode against the Java 11 API even when
-                                 building on a newer JDK, so a JDK 17 build host
+                            <!-- Emit bytecode against the Java 21 API even when
+                                 building on a newer JDK, so a newer build host
                                  cannot silently produce artifacts that fail on a
-                                 Java 11 runtime. -->
+                                 Java 21 runtime. -->
                             <arg>-release</arg>
-                            <arg>11</arg>
+                            <arg>21</arg>
                         </args>
                     </configuration>
                     <executions>
@@ -238,6 +248,30 @@
         </pluginManagement>
 
         <plugins>
+            <!-- The io.onfhir libraries are Java 21 bytecode. On an older JDK the
+                 build would otherwise fail deep inside the Scala compiler with a
+                 class file version error; this states the requirement up front. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>${enforcer.plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>enforce-java</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[21,)</version>
+                                    <message>Repofyr builds and runs on Java 21 or newer. Set JAVA_HOME to a JDK 21.</message>
+                                </requireJavaVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Package the license text into every artifact. A GPL-3.0
                  distribution should carry its terms inside the jar, and
                  scripts/check-staged-release.ps1 asserts this is present. -->
@@ -638,17 +672,24 @@
                 <artifactId>json4s-jackson_${scala.binary.version}</artifactId>
                 <version>${json4s.version}</version>
             </dependency>
+            <!-- json4s-jackson 4.0.7 asks for jackson-databind 2.12.7, while the
+                 io.onfhir libraries declare the version they are built with. Which
+                 of the two wins would otherwise depend on the order dependencies
+                 are listed in a module; this makes it the libraries' version for
+                 every Jackson artifact in the reactor. -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
 
             <!-- XML Utilities -->
             <dependency>
                 <groupId>org.scala-lang.modules</groupId>
                 <artifactId>scala-xml_${scala.binary.version}</artifactId>
                 <version>${scala.xml.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.json4s</groupId>
-                <artifactId>json4s-xml_${scala.binary.version}</artifactId>
-                <version>${json4s.version}</version>
             </dependency>
 
             <!-- Commons IO/Text Utilities-->
@@ -681,17 +722,29 @@
                 <version>${logback.version}</version>
             </dependency>
 
-            <!-- Apache Kafka -->
+            <!-- Apache Kafka. The client library only: Repofyr produces to Kafka and
+                 never runs a broker, so it does not take the kafka_2.13 broker
+                 artifact and the server-side dependencies that come with it. -->
             <dependency>
                 <groupId>org.apache.kafka</groupId>
-                <artifactId>kafka_${scala.binary.version}</artifactId>
+                <artifactId>kafka-clients</artifactId>
                 <version>${kafka.version}</version>
-                <exclusions>
-                    <exclusion>
-                        <groupId>org.slf4j</groupId>
-                        <artifactId>slf4j-log4j12</artifactId>
-                    </exclusion>
-                </exclusions>
+            </dependency>
+            <!-- Compression codecs kafka-clients brings at runtime scope. Repofyr's
+                 producer does not enable compression, but the jars ship in the
+                 standalone jar, and the versions kafka-clients 4.4.0 asks for
+                 (snappy-java 1.1.10.7, lz4-java 1.11.2) have published advisories.
+                 Managed to the patch releases of the same lines that close them;
+                 drop these two entries once kafka-clients asks for them itself. -->
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>${snappy-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>at.yawk.lz4</groupId>
+                <artifactId>lz4-java</artifactId>
+                <version>${lz4-java.version}</version>
             </dependency>
 
             <!-- Application Configuration -->

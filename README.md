@@ -75,7 +75,9 @@ Repofyr supports all stable and build versions of HL7 FHIR. In this project, we 
 * STU3  >> repofyr-server-stu3
 
 ## Prerequisites
-Repofyr requires a MongoDB database up and running. If you do not use the provided Docker containers, the MongoDB configuration parameters (host, port, dbname, etc.)
+Repofyr requires Java 21 or newer, to build and to run. The provided container images already carry a Java 21 runtime.
+
+Repofyr requires a MongoDB database, version 4.2 or newer, up and running. If you do not use the provided Docker containers, the MongoDB configuration parameters (host, port, dbname, etc.)
 should be passed to Repofyr through either the `application.conf` file or runtime parameters. Parameter names can be seen in the provided `application.conf` file.
 
 For development you do not need to install one. [`repofyr-dev-server`](repofyr-dev-server/README.md) starts an embedded
@@ -126,7 +128,7 @@ custom configuration:
 <dependency>
     <groupId>io.repofyr</groupId>
     <artifactId>repofyr-server-r4_2.13</artifactId>
-    <version>4.1.0</version>
+    <version>5.0.0</version>
 </dependency>
 ```
 
@@ -274,6 +276,7 @@ net for the reactor.
 
 ## Documentation
 
+* [Migration guide: Repofyr 4.x to 5.0.0](docs/migration/repofyr-4.x-to-5.0.md)
 * [Migration guide: onFHIR 3.x to Repofyr 4.0.0](docs/migration/onfhir-3.x-to-repofyr-4.0.md)
 * [Changelog](CHANGELOG.md)
 * [Known limitations](docs/release/known-limitations.md)

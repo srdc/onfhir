@@ -65,7 +65,7 @@ powershell -File scripts/check-staged-release.ps1 -RepositoryPath target/central
 Expect: `check-staged-release: PASS - 9 <version> artifacts verified.`
 
 `-RepositoryPath` is `target/central-staging`, not whatever
-`altDeploymentRepository` named; `-Version` defaults to `4.0.0`. The script
+`altDeploymentRepository` named; `-Version` is mandatory too. The script
 checks nine coordinates - `repofyr-parent` (pom), the seven
 `repofyr-*_2.13` server jars, and `repofyr-embedded-mongo_2.13` -
 for POM presence, GNU General Public License metadata with no Apache

@@ -20,7 +20,7 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$RepositoryPath,
-    [string]$Version = "4.0.0",
+    [Parameter(Mandatory = $true)][string]$Version,
     [switch]$SkipSignatures
 )
 

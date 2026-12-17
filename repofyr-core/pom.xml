@@ -112,6 +112,14 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-text</artifactId>
         </dependency>
+        <!-- FHIR XML. JsonToXmlConvertor and XmlToJsonConvertor are built on it, so it
+             is declared here. It used to arrive through onfhir-common, which dropped it
+             in 4.0.1; without this it stays on the compile and test classpaths as a
+             provided dependency of specs2 and is missing from the standalone jar. -->
+        <dependency>
+            <groupId>org.scala-lang.modules</groupId>
+            <artifactId>scala-xml_${scala.binary.version}</artifactId>
+        </dependency>
 
         <!-- MongoDB Driver -->
         <dependency>
