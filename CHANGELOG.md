@@ -19,6 +19,25 @@ a major release - where it additionally gets a migration guide under
 `docs/migration/` ([4.x to 5.0](docs/migration/repofyr-4.x-to-5.0.md),
 [onFHIR 3.x to 4.0](docs/migration/onfhir-3.x-to-repofyr-4.0.md)).
 
+## 5.0.1 - Unreleased
+
+### Fixed
+
+- **The server no longer shuts itself down 15 minutes after it starts.**
+  5.0.0 moved Akka from 2.8.5 to 2.8.8. Akka 2.8.8 has a license-key check:
+  when `akka.license-key` is empty, it schedules `ActorSystem.terminate()` for
+  15 minutes after the actor system starts. That stops the HTTP binding the
+  same way an operator-initiated shutdown does, so the log shows
+  `Closing OnFhir server...` with no error before it. Akka's own warning and
+  error never reached the log because `akka.loglevel` is `OFF`. Every 5.0.0
+  deployment without an Akka license key is affected, whatever its
+  configuration or load.
+
+  Akka is back at 2.8.5, the version 4.x ran on, which has no license-key
+  check. Akka HTTP stays at 10.5.3. Upgrade any 5.0.0 deployment to 5.0.1.
+  If you cannot do that right away, setting `akka.license-key` to a key from
+  https://akka.io/key avoids the shutdown on 5.0.0.
+
 ## 5.0.0 - 2026-12-17
 
 Moves the server to Java 21 and to the `io.onfhir` libraries 5.0.0. No
