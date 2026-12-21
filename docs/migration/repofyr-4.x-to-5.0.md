@@ -14,7 +14,7 @@ stored-data convention, no REST behavior and no `io.repofyr` class or method
 was changed on purpose. It is a major release because three things a running
 deployment depends on moved:
 
-| | 4.x | 5.0.0 |
+| | 4.x | 5.0.x |
 |---|---|---|
 | Java | 11 or newer | **21 or newer** |
 | MongoDB server | 3.6 or newer | **4.2 or newer** |
@@ -23,9 +23,14 @@ deployment depends on moved:
 | json4s | 3.7.0-M11 | **4.0.7** |
 | Jackson | 2.12.2 | 2.21.9 |
 | Scala | 2.13.16 | 2.13.18 |
-| Akka / Akka HTTP | 2.8.5 / 10.5.3 | 2.8.8 / 10.5.3 |
+| Akka / Akka HTTP | 2.8.5 / 10.5.3 | 2.8.5 / 10.5.3 (5.0.0 shipped 2.8.8) |
 | MongoDB driver | 5.1.3 | 5.16.0 |
 | Kafka | `kafka_2.13` 3.6.1 | `kafka-clients` 4.4.0 |
+
+Upgrade to 5.0.1 or later, not to 5.0.0. 5.0.0 shipped Akka 2.8.8, which
+terminates the server 15 minutes after it starts unless an Akka license key
+is configured. 5.0.1 returns to Akka 2.8.5 and is otherwise the same release;
+see the [changelog](../../CHANGELOG.md).
 
 Which sections apply to you:
 
@@ -150,8 +155,8 @@ packages were renamed: `de.flapdoodle.reverse` is now
 
 1. Confirm MongoDB is 4.2 or newer and, if you publish to Kafka, that the
    brokers are 2.1 or newer.
-2. Move the runtime to Java 21, or pull the 5.0.0 image.
-3. If you build on Repofyr: set the version to 5.0.0, build on JDK 21, align
+2. Move the runtime to Java 21, or pull the 5.0.1 image.
+3. If you build on Repofyr: set the version to 5.0.1, build on JDK 21, align
    json4s as in section 4.2, recompile, and run your tests.
 4. Start the server against a copy of your configuration and call
    `[base]/metadata`, then each custom operation once.

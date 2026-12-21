@@ -117,7 +117,10 @@
         <scala.binary.version>2.13</scala.binary.version>
         <scala.pcombinators>2.4.0</scala.pcombinators>
         <akka-http.version>10.5.3</akka-http.version>
-        <akka.version>2.8.8</akka.version>
+        <!-- Hold at 2.8.5. Akka 2.8.8 terminates the ActorSystem 15 minutes
+             after start unless akka.license-key is set; 2.8.5 has no such
+             check. Do not move past 2.8.5 without settling that first. -->
+        <akka.version>2.8.5</akka.version>
         <!--mongodb.scala.version>4.11.1</mongodb.scala.version-->
         <mongodb.scala.version>5.16.0</mongodb.scala.version>
         <mongo.embedded.version>5.0.0</mongo.embedded.version>
