@@ -29,7 +29,8 @@ a major release - where it additionally gets a migration guide under
   15 minutes after the actor system starts. That stops the HTTP binding the
   same way an operator-initiated shutdown does, so the log shows
   `Closing OnFhir server...` with no error before it. Akka's own warning and
-  error never reached the log because `akka.loglevel` is `OFF`. Every 5.0.0
+  error never reached the log because `akka.loglevel` was `OFF` (see Changed
+  below). Every 5.0.0
   deployment without an Akka license key is affected, whatever its
   configuration or load.
 
@@ -37,6 +38,17 @@ a major release - where it additionally gets a migration guide under
   check. Akka HTTP stays at 10.5.3. Upgrade any 5.0.0 deployment to 5.0.1.
   If you cannot do that right away, setting `akka.license-key` to a key from
   https://akka.io/key avoids the shutdown on 5.0.0.
+
+### Changed
+
+- **Akka's warnings and errors now appear in the Repofyr log.** `akka.loglevel`
+  and `akka.stdout-loglevel` were `OFF`, which is why the shutdown above left
+  no explanation. Both are now `WARNING`, and Akka logs through SLF4J
+  (`akka.event.slf4j.Slf4jLogger`), so its messages go to the same Logback
+  console and `logs/fhir-repository.log` output as the rest of the server,
+  under the `akka` logger. The `akka` logger in `logback.xml` was already
+  `WARN`. To go back to the old silence, set `akka.loglevel = "OFF"` and
+  `akka.stdout-loglevel = "OFF"` in your configuration.
 
 ## 5.0.0 - 2026-12-17
 

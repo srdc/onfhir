@@ -119,7 +119,10 @@ class ConfigLayeringTest extends Specification {
     // one way on a plain classpath and the other way in a shaded jar. These assertions fail if
     // that layering is ever flattened.
     "rank Repofyr's akka overrides above the library reference" in {
-      OnfhirConfig.config.getString("akka.loglevel") mustEqual "OFF"
+      // Akka's own reference.conf says INFO and DefaultLogger; Repofyr's defaults must win.
+      OnfhirConfig.config.getString("akka.loglevel") mustEqual "WARNING"
+      import scala.jdk.CollectionConverters._
+      OnfhirConfig.config.getStringList("akka.loggers").asScala.toList mustEqual List("akka.event.slf4j.Slf4jLogger")
       OnfhirConfig.config.getString("akka.http.server.server-header") mustEqual "OnFhir.io FHIR Repository"
       OnfhirConfig.config.getString("akka.http.server.parsing.uri-parsing-mode") mustEqual "relaxed"
       OnfhirConfig.config.getDuration("akka.http.server.request-timeout").toSeconds mustEqual 60L
