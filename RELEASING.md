@@ -152,9 +152,10 @@ library API surface, so the migration guide is the contract that
 
    from a one-dependency throwaway project naming a `repofyr-server-*`
    artifact, with `target/central-staging` added as a `file:///` repository.
-   Expect the whole server stack - on the order of 100 artifacts, including
+   Expect the whole server stack - 72 to 75 artifacts as of 5.0.1, including
    `repofyr-core` and the `io.onfhir` libraries. A handful means the POM is
-   not declaring its dependencies.
+   not declaring its dependencies. When the count moves, compare the list with
+   the previous release's: every difference should be a change you intended.
 
    **This is not optional, and it belongs here rather than after publishing.**
    4.0.0 shipped with all three server POMs dependency-reduced by shade,

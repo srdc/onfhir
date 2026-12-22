@@ -128,7 +128,7 @@ custom configuration:
 <dependency>
     <groupId>io.repofyr</groupId>
     <artifactId>repofyr-server-r4_2.13</artifactId>
-    <version>5.0.0</version>
+    <version>5.0.1</version>
 </dependency>
 ```
 

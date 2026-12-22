@@ -6,7 +6,7 @@ Starts and stops an embedded MongoDB instance, for development and for tests.
 <dependency>
     <groupId>io.repofyr</groupId>
     <artifactId>repofyr-embedded-mongo_2.13</artifactId>
-    <version>5.0.0</version>
+    <version>5.0.1</version>
     <scope>test</scope>
 </dependency>
 ```
