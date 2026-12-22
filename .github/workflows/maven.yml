@@ -16,7 +16,18 @@ jobs:
         with:
           java-version: '21'
           distribution: temurin
-          cache: maven
+      # Not setup-java's own `cache: maven`: that restores only on an exact match
+      # of every pom.xml, so each version bump downloaded the whole dependency
+      # set again, and Maven Central answered the 5.0.1 build with 429 Too Many
+      # Requests. restore-keys falls back to the newest older cache instead. The
+      # key prefix and the absolute path match the caches setup-java saved; the
+      # path is part of a cache's identity, so `~` would not find them.
+      - name: Restore Maven repository
+        uses: actions/cache@v6
+        with:
+          path: /home/runner/.m2/repository
+          key: setup-java-Linux-x64-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: setup-java-Linux-x64-maven-
       # Boots a full server against embedded MongoDB in the repofyr-server-r4
       # module, so this job is the reactor's main regression net.
       - name: Full Repofyr reactor
@@ -44,7 +55,13 @@ jobs:
         with:
           java-version: '21'
           distribution: temurin
-          cache: maven
+      # See server-build for why this is not `cache: maven`.
+      - name: Restore Maven repository
+        uses: actions/cache@v6
+        with:
+          path: C:\Users\runneradmin\.m2\repository
+          key: setup-java-Windows-x64-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: setup-java-Windows-x64-maven-
       - name: Compile and package
         run: mvn -B -DskipTests package
       - name: Repository boundary
