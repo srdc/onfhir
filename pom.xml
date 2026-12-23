@@ -113,7 +113,7 @@
              JObject), and json4s 4.1 and later moved to the io.github.json4s group,
              so a newer json4s would sit beside the libraries' copy rather than
              replace it. Move these only together with onfhir.libs.version. -->
-        <scala.version>2.13.18</scala.version>
+        <scala.version>3.10.1</scala.version>
         <scala.binary.version>2.13</scala.binary.version>
         <scala.pcombinators>2.4.0</scala.pcombinators>
         <akka-http.version>10.5.3</akka-http.version>
